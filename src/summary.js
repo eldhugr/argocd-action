@@ -77,6 +77,19 @@ export function imagesCell(images) {
   return `${code(list[0])}${extra}`
 }
 
+/**
+ * A Sync/Health cell for a wait that was scoped to specific resources: the
+ * scoped status first (what the wait actually tracked), with the application-
+ * wide status in parentheses when the two differ - e.g. `Synced (app OutOfSync)`
+ * after a restart on an app whose HPA is legitimately out of sync. With no
+ * scope (or agreeing statuses) it is just the application status.
+ */
+export function statusCell(appStatus, scopeStatus) {
+  const app = appStatus || 'Unknown'
+  if (!scopeStatus || scopeStatus === app) return app
+  return `${scopeStatus} (app ${app})`
+}
+
 /** Placeholder shown in place of a masked secret value. */
 export const MASK = '***'
 

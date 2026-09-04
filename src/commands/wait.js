@@ -1,10 +1,40 @@
 import * as core from '@actions/core'
 import { parseBool, parseNumber } from '../config.js'
-import { sleep } from '../util.js'
-import { appLink, code, escapeCell, fail, imagesCell, ok, table, writeSummary } from '../summary.js'
+import { matchesResource, parseResources, resourceId, sleep, worstHealth } from '../util.js'
+import { appLink, code, escapeCell, fail, imagesCell, ok, statusCell, table, writeSummary } from '../summary.js'
 
-/** Evaluate whether the application currently satisfies the wait conditions. */
-function evaluate(app, { forSync, forHealth, forOperation }) {
+/**
+ * Aggregate the sync/health of the `status.resources` entries a wait is scoped
+ * to, the way the app-level status does for the whole app: sync is `Synced`
+ * only when every entry is, health is the worst entry health. An entry without
+ * a `status` (ArgoCD assigns none to hooks and compare-ignored resources) or
+ * without a `health` (ConfigMaps, Secrets, ...) has nothing to be out of sync
+ * or unhealthy, and is left out of that aggregate - an empty aggregate is
+ * `Synced`/`Healthy`.
+ */
+function aggregateScope(selected) {
+  const syncStatuses = selected.map((r) => r.status).filter(Boolean)
+  const syncStatus = syncStatuses.every((st) => st === 'Synced')
+    ? 'Synced'
+    : syncStatuses.includes('OutOfSync')
+      ? 'OutOfSync'
+      : 'Unknown'
+  const healthStatus = worstHealth(selected.map((r) => r.health?.status).filter(Boolean))
+  return { syncStatus, healthStatus }
+}
+
+/**
+ * Evaluate whether the application currently satisfies the wait conditions.
+ *
+ * With `resources` set the wait is *scoped*: the sync/health conditions are
+ * judged on those `status.resources` entries only (like `argocd app wait
+ * --resource`), not on the app-level roll-up - so after a selective sync or a
+ * workload restart, an unrelated resource that is legitimately OutOfSync or
+ * unhealthy does not hold the wait up. A scoped resource that is not (or no
+ * longer) part of the app has nothing to wait on. The operation check stays
+ * app-level either way, since operations are.
+ */
+function evaluate(app, { forSync, forHealth, forOperation, resources = [] }) {
   const status = app.status || {}
   const syncStatus = status.sync?.status || 'Unknown'
   const healthStatus = status.health?.status || 'Unknown'
@@ -21,8 +51,28 @@ function evaluate(app, { forSync, forHealth, forOperation }) {
     const phase = opPhase === 'Running' || opPhase === 'Terminating' ? opPhase : 'pending'
     reasons.push(`operation ${phase}`)
   }
-  if (forSync && syncStatus !== 'Synced') reasons.push(`sync=${syncStatus}`)
-  if (forHealth && healthStatus !== 'Healthy') reasons.push(`health=${healthStatus}`)
+
+  const scoped = resources.length > 0
+  const selected = scoped ? (status.resources || []).filter((r) => matchesResource(r, resources)) : []
+  // The health the fail-fasts are judged on: the scoped aggregate when scoped,
+  // the app-level roll-up otherwise.
+  const scope = scoped ? { ...aggregateScope(selected), resources: selected.map(resourceId) } : undefined
+  const effectiveHealth = scope ? scope.healthStatus : healthStatus
+
+  if (scoped) {
+    // Per-resource reasons, so a timeout names the resource that held it up.
+    // As in aggregateScope, an entry with no sync status / no health has
+    // nothing to wait on for that condition.
+    for (const r of selected) {
+      const rs = r.status
+      if (forSync && rs && rs !== 'Synced') reasons.push(`${resourceId(r)} sync=${rs}`)
+      const rh = r.health?.status
+      if (forHealth && rh && rh !== 'Healthy') reasons.push(`${resourceId(r)} health=${rh}`)
+    }
+  } else {
+    if (forSync && syncStatus !== 'Synced') reasons.push(`sync=${syncStatus}`)
+    if (forHealth && healthStatus !== 'Healthy') reasons.push(`health=${healthStatus}`)
+  }
 
   // Fail fast: a finished-but-failed operation will never satisfy the wait.
   const operationFailed =
@@ -32,12 +82,15 @@ function evaluate(app, { forSync, forHealth, forOperation }) {
   // (e.g. a Deployment past its progressDeadlineSeconds, or a failing resource
   // health check) - it will not recover within this deploy, so don't burn the
   // rest of the timeout. Guarded on no in-flight operation, since a queued or
-  // running sync may still flip the app back to Progressing.
-  const healthDegraded = forHealth && healthStatus === 'Degraded' && !operationPending
+  // running sync may still flip the app back to Progressing. Scoped: only a
+  // Degraded resource *in scope* counts.
+  const healthDegraded = forHealth && effectiveHealth === 'Degraded' && !operationPending
 
   return {
     syncStatus,
     healthStatus,
+    effectiveHealth,
+    scope,
     opPhase,
     operationPending,
     done: reasons.length === 0,
@@ -123,22 +176,55 @@ export function podFailureReason(node) {
   return null
 }
 
-/** Collect every Pod node in the resource tree that is in an unrecoverable state. */
-export function findPodFailures(tree) {
+/**
+ * Is a resource-tree node, or any of its ancestors (a Pod's ReplicaSet, the
+ * ReplicaSet's Deployment, ...), one of the `resources` a wait is scoped to?
+ * Walks `parentRefs` through the tree's uid index; a ref whose node is not in
+ * the tree is still matched on its own identity, it just ends the walk there.
+ */
+export function ownedByScope(node, byUid, resources) {
+  const seen = new Set()
+  const queue = [node]
+  while (queue.length > 0) {
+    const n = queue.shift()
+    if (!n) continue
+    const key = n.uid || `${n.group || ''}/${n.kind}/${n.namespace || ''}/${n.name}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (matchesResource(n, resources)) return true
+    for (const ref of n.parentRefs || []) {
+      queue.push((ref.uid && byUid.get(ref.uid)) || ref)
+    }
+  }
+  return false
+}
+
+/**
+ * Collect every Pod node in the resource tree that is in an unrecoverable
+ * state. With `resources` set (a scoped wait), only Pods owned - directly or
+ * through a ReplicaSet/Job/... - by one of those resources are considered, so a
+ * crash-looping Pod of an unrelated workload cannot abort the wait.
+ */
+export function findPodFailures(tree, resources = []) {
+  const nodes = tree?.nodes || []
+  const byUid = new Map(nodes.filter((n) => n?.uid).map((n) => [n.uid, n]))
   const failures = []
-  for (const node of tree?.nodes || []) {
+  for (const node of nodes) {
     const f = podFailureReason(node)
-    if (f) failures.push({ name: node.name, reason: f.reason, cls: f.cls })
+    if (!f) continue
+    if (resources.length > 0 && !ownedByScope(node, byUid, resources)) continue
+    failures.push({ name: node.name, reason: f.reason, cls: f.cls })
   }
   return failures
 }
 
 /**
  * Collect human-readable problem descriptions from an application's status -
- * the operation message, app conditions, and any non-Healthy resources - so a
- * failure/timeout can report *why* rather than just the state.
+ * the operation message, app conditions, and any non-Healthy resources (only
+ * the scoped ones, for a scoped wait) - so a failure/timeout can report *why*
+ * rather than just the state.
  */
-function describeProblems(application) {
+function describeProblems(application, resources = []) {
   const problems = []
   const op = application.status?.operationState
   if (op?.message) problems.push(`operation: ${op.message}`)
@@ -146,6 +232,8 @@ function describeProblems(application) {
     if (c.message) problems.push(`${c.type || 'condition'}: ${c.message}`)
   }
   for (const r of application.status?.resources || []) {
+    // Scoped: an unrelated resource's health is not this wait's problem.
+    if (resources.length > 0 && !matchesResource(r, resources)) continue
     const h = r.health
     if (h?.status && h.status !== 'Healthy') {
       problems.push(`${r.kind}/${r.name} ${h.status}${h.message ? `: ${h.message}` : ''}`)
@@ -157,9 +245,17 @@ function describeProblems(application) {
 /**
  * Poll an application until it satisfies the wait conditions. Resolves with the
  * final status; throws on a failed operation or timeout. Reusable op shared by
- * the `wait` and `deploy` commands.
+ * the `wait`, `sync`, `rollback` and `deploy` commands.
  *
- * @returns {Promise<{syncStatus: string, healthStatus: string, revision: string, images: string[], opPhase: string}>}
+ * `resources` (a list of `{group, kind, name, namespace?}`) scopes the wait to
+ * those resources: sync/health are judged on their `status.resources` entries
+ * and the pod fail-fast on their Pods only, while the operation check stays
+ * app-level. Used after a selective sync or a workload restart, where the rest
+ * of the app was deliberately left alone. The returned `syncStatus`/
+ * `healthStatus` are always the application's own; a scoped wait adds `scope`
+ * with the aggregate over the selected resources.
+ *
+ * @returns {Promise<{syncStatus: string, healthStatus: string, revision: string, images: string[], opPhase: string, scope?: {syncStatus: string, healthStatus: string, resources: string[]}}>}
  */
 export async function waitForApp(client, app, {
   timeoutSeconds = 600,
@@ -167,6 +263,7 @@ export async function waitForApp(client, app, {
   forHealth = true,
   forOperation = true,
   failOnRolloutFailure = true,
+  resources = [],
   refresh,
   intervalMs = 3000,
   podCheckIntervalMs = POD_CHECK_INTERVAL_MS,
@@ -174,6 +271,12 @@ export async function waitForApp(client, app, {
   onPoll
 } = {}) {
   const deadline = Date.now() + timeoutSeconds * 1000
+  if (resources.length > 0) {
+    log(`Waiting on ${resources.length} selected resource(s) only: ${resources.map(resourceId).join(', ')}`)
+  }
+  // Scoped resources reported once as not being part of the app (a typo, or
+  // already pruned), so a vacuous "nothing to wait on" is visible in the log.
+  const missingReported = new Set()
   let lastSummary = ''
   let firstPoll = true
   // Pod name -> {reason, cls, count} of consecutive polls a fault has persisted,
@@ -189,7 +292,7 @@ export async function waitForApp(client, app, {
     const application = await client.getApp(app, firstPoll && refresh && refresh !== 'false' ? { refresh } : {})
     firstPoll = false
 
-    const ev = evaluate(application, { forSync, forHealth, forOperation })
+    const ev = evaluate(application, { forSync, forHealth, forOperation, resources })
     const status = {
       syncStatus: ev.syncStatus,
       healthStatus: ev.healthStatus,
@@ -200,23 +303,42 @@ export async function waitForApp(client, app, {
       images: application.status?.summary?.images || [],
       opPhase: ev.opPhase
     }
+    if (ev.scope) status.scope = ev.scope
     onPoll?.(status)
 
-    const summary = `sync=${ev.syncStatus} health=${ev.healthStatus}${ev.opPhase ? ` operation=${ev.opPhase}` : ''}`
+    if (ev.scope) {
+      for (const r of resources) {
+        const id = resourceId(r)
+        if (missingReported.has(id)) continue
+        if (!(application.status?.resources || []).some((res) => matchesResource(res, [r]))) {
+          missingReported.add(id)
+          log(`${id} is not part of ${app} (missing, or already pruned) - nothing to wait on for it.`)
+        }
+      }
+    }
+
+    const scopeSummary = ev.scope
+      ? ` | selected: sync=${ev.scope.syncStatus} health=${ev.scope.healthStatus}`
+      : ''
+    const summary = `sync=${ev.syncStatus} health=${ev.healthStatus}${ev.opPhase ? ` operation=${ev.opPhase}` : ''}${scopeSummary}`
     if (summary !== lastSummary) {
       log(summary)
       lastSummary = summary
     }
 
     if (ev.done) {
-      log(`Application ${app} reached the desired state.`)
+      log(
+        ev.scope
+          ? `Selected resources of ${app} reached the desired state.`
+          : `Application ${app} reached the desired state.`
+      )
       return status
     }
 
     // A finished-but-failed operation is a reliable terminal signal, so abort
     // at once.
     if (ev.operationFailed) {
-      const detail = describeProblems(application).join('; ') || ev.operationMessage || ev.opPhase
+      const detail = describeProblems(application, resources).join('; ') || ev.operationMessage || ev.opPhase
       throw new Error(`Operation failed for ${app}: ${detail}`)
     }
 
@@ -226,7 +348,7 @@ export async function waitForApp(client, app, {
     // so a fresh sync clears the counter.
     degradedPolls = failOnRolloutFailure && ev.healthDegraded ? degradedPolls + 1 : 0
     if (degradedPolls >= DEGRADED_POLL_THRESHOLD) {
-      const detail = describeProblems(application).join('; ') || ev.operationMessage || ev.opPhase
+      const detail = describeProblems(application, resources).join('; ') || ev.operationMessage || ev.opPhase
       throw new Error(`Rollout Degraded for ${app}: ${detail}`)
     }
 
@@ -239,12 +361,14 @@ export async function waitForApp(client, app, {
     // only once the sync operation has settled (pods churn during it), never
     // while the app is already Healthy (nothing to find), and at most every
     // podCheckIntervalMs rather than every poll. Best-effort: a tree-fetch error
-    // just skips the check this poll. The per-pod counter debounces blips.
+    // just skips the check this poll. The per-pod counter debounces blips. For a
+    // scoped wait "Healthy" means the selected resources are, and only their
+    // Pods are inspected.
     if (
       failOnRolloutFailure &&
       forHealth &&
       !ev.operationPending &&
-      ev.healthStatus !== 'Healthy' &&
+      ev.effectiveHealth !== 'Healthy' &&
       Date.now() - lastPodCheck >= podCheckIntervalMs
     ) {
       lastPodCheck = Date.now()
@@ -256,7 +380,7 @@ export async function waitForApp(client, app, {
       }
       if (tree) {
         const next = new Map()
-        for (const f of findPodFailures(tree)) {
+        for (const f of findPodFailures(tree, resources)) {
           const prev = podSeen.get(f.name)
           const count = prev && prev.reason === f.reason ? prev.count + 1 : 1
           next.set(f.name, { reason: f.reason, cls: f.cls, count })
@@ -265,14 +389,14 @@ export async function waitForApp(client, app, {
         const tripped = [...next.entries()].find(([, v]) => v.count >= (POD_FAIL_THRESHOLD[v.cls] || 3))
         if (tripped) {
           const [podName, v] = tripped
-          const detail = describeProblems(application).join('; ')
+          const detail = describeProblems(application, resources).join('; ')
           throw new Error(`Pod ${podName} for ${app} is not starting: ${v.reason}${detail ? ` - ${detail}` : ''}.`)
         }
       }
     }
 
     if (Date.now() >= deadline) {
-      const problems = describeProblems(application)
+      const problems = describeProblems(application, resources)
       const extra = problems.length ? ` - ${problems.join('; ')}` : ''
       throw new Error(`Timed out after ${timeoutSeconds}s waiting for ${app} (${ev.reasons.join(', ')})${extra}.`)
     }
@@ -283,12 +407,15 @@ export async function waitForApp(client, app, {
 
 export async function run(client, app) {
   try {
+    // `resources` scopes a standalone wait the same way it scopes a sync, so a
+    // `wait` step after a selective sync (or a restart) tracks just those.
     const status = await waitForApp(client, app, {
       timeoutSeconds: parseNumber(core.getInput('timeout'), 600),
       forSync: parseBool(core.getInput('wait-for-sync'), true),
       forHealth: parseBool(core.getInput('wait-for-health'), true),
       forOperation: parseBool(core.getInput('wait-for-operation'), true),
       failOnRolloutFailure: parseBool(core.getInput('fail-on-rollout-failure'), true),
+      resources: parseResources(core.getInput('resources')),
       refresh: core.getInput('refresh'),
       onPoll: (s) => {
         core.setOutput('sync-status', s.syncStatus)
@@ -296,12 +423,17 @@ export async function run(client, app) {
         core.setOutput('revision', s.revision)
       }
     })
+    const sync = statusCell(status.syncStatus, status.scope?.syncStatus)
+    const health = statusCell(status.healthStatus, status.scope?.healthStatus)
+    const headline = status.scope
+      ? `**${status.scope.resources.length} selected resource(s) of ${code(app)} are ${status.scope.syncStatus} and ${status.scope.healthStatus}.**`
+      : `**${code(app)} is ${status.syncStatus} and ${status.healthStatus}.**`
     await writeSummary('ArgoCD Wait', [
-      `**${code(app)} is ${status.syncStatus} and ${status.healthStatus}.**`,
+      headline,
       '',
       table(
         ['Application', 'Result', 'Sync', 'Health', 'Details'],
-        [[appLink(app, client), ok('Ready'), status.syncStatus, status.healthStatus, imagesCell(status.images)]]
+        [[appLink(app, client), ok('Ready'), sync, health, imagesCell(status.images)]]
       )
     ])
   } catch (err) {

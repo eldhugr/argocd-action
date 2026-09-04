@@ -63,7 +63,7 @@ use; the others are the individual steps it composes, exposed for standalone use
 | `set`          | Set/unset Helm parameters or Kustomize images on an application's source.                |
 | `diff`         | Report whether the live state differs from target (sets a `diff` output).                |
 | `sync`         | Sync the app with full sync options (prune, force, server-side, …), then wait.           |
-| `wait`         | Poll until the app is `Synced` + `Healthy` with no in-flight operation.                  |
+| `wait`         | Poll until the app (or just the `resources` given) is `Synced` + `Healthy`, no op running. |
 | `rollback`     | Roll back to a previous deployment (by id, revision, or the previous one).               |
 | `get`          | Read-only status fetch -> sets status / revision / images / history outputs.             |
 | `history`      | List the app's deployment history (sets the `history` output).                           |
@@ -121,13 +121,24 @@ list (`Deployment`, `StatefulSet`, `Deployment,StatefulSet`) to force a rollout
 restart of those workloads when there's no rendered diff - useful when the image
 tag is a moving ref (e.g., a branch) rather than an immutable SHA.
 
+The wait after a restart is **scoped to the restarted workloads**: only their
+own sync status and health (from the app's `status.resources`) are checked, plus
+that no operation is running. The rest of the application is left out of the
+decision, so a resource that is legitimately `OutOfSync` for reasons of its own
+(an HPA whose live spec is rewritten by its controller, say) no longer turns a
+successful restart into a `Timed out ... (sync=OutOfSync)` failure. The same
+scoping applies to the pod fail-fast - a crash-looping Pod of an unrelated
+workload is not this deploy's problem - and to the `Degraded` fail-fast. A full
+sync (a rendered diff without `resources`) still waits on the whole application.
+
 > Please note that a rollout restart patches the live workload (a
 > `kubectl.kubernetes.io/restartedAt` annotation), which ArgoCD reports as
 > `OutOfSync` unless that field is covered by `ignoreDifferences`. With the
-> default `wait-for-sync: true`, the post-restart wait would then never reach
-> `Synced` and time out. When you rely on `restart`, either set `wait-for-sync:
-> 'false'` (wait on health only) or make sure the annotation is ignored on the
-> server, so the wait tracks the rollout rather than a self-inflicted drift.
+> default `wait-for-sync: true`, the (scoped) post-restart wait would then never
+> see the restarted workload itself reach `Synced`, and time out. When you rely on
+> `restart`, either set `wait-for-sync: 'false'` (wait on health only) or make
+> sure the annotation is ignored on the server, so the wait tracks the rollout
+> rather than a self-inflicted drift.
 
 #### Multiple applications
 
@@ -177,7 +188,12 @@ connections to the ArgoCD gateway; the rest wait their turn. Set `parallel:
 - **Status report** - a per-application table (result, sync, health, and a details
   column) is written to the **GitHub step summary**, and logged with ✓/✗ markers.
   The result says what happened - `Deployed`, `Restarted`, `No change`, `Not found`,
-  `Forbidden`, or `Failed`. The application name links to its ArgoCD page. On
+  `Forbidden`, or `Failed`. When the wait was scoped (a restart, or a selective
+  sync via `resources`), the Sync/Health cells lead with the selected resources'
+  status and add the application-wide one in parentheses if it differs - e.g.
+  `Synced (app OutOfSync)` - with a one-line note under the table. The
+  `results`/`sync-status`/`health-status` outputs always carry the
+  application-wide status. The application name links to its ArgoCD page. On
   success the details column shows the container image transition (`old -> new`,
   shortened to `basename:tag`) when an image changed, otherwise the running
   image(s) (first + `(+N)`); on failure it holds the reason, taken from the app's
@@ -242,6 +258,22 @@ blank for core resources, written as `:Service:web` or just `Service:web`:
       apps:Deployment:web
       :Service:web
 ```
+
+The wait that follows a selective sync is **scoped to the same resources**, as
+`argocd app sync --resource` does: it checks that *those* resources are `Synced`
+and `Healthy` (from the app's `status.resources`) and that no operation is
+running - not that the whole application is `Synced`. Anything else in the app
+that is legitimately out of sync does not hold the step up. Matching follows
+ArgoCD's own selective-sync rule: group, kind and name exactly, in any
+namespace. A selected resource ArgoCD assigns no sync status or health to (a
+hook, a `ConfigMap`) has nothing to wait on for that condition, and one that is
+not part of the app at all (a typo, or just pruned) is logged and skipped. The
+same `resources` input scopes a standalone `wait` step, for a sync and a wait
+run as separate steps. `deploy` scopes its wait the same way after a
+`resources`-limited sync, and after a `restart` (to the restarted workloads).
+The `sync-status`/`health-status` outputs stay application-wide; the step
+summary shows the selected resources' status first, with the application's in
+parentheses when they differ.
 
 > Please note that `server-side`, `replace`, and `apply-out-of-sync-only` are convenience flags
 > that append `ServerSideApply=true`, `Replace=true`, and `ApplyOutOfSyncOnly=true`
@@ -562,7 +594,7 @@ source type; they target the same selected source for multi-source apps.
 | `strategy`               | `apply` \| `hook`                  | `apply` | Sync strategy                                                    |
 | `dry-run`                | `true` \| `false`                  | `false` | Don't apply changes; don't wait (also `rollback`)                |
 | `revision`               | git revision                       |         | Target revision (`sync`) / revision to roll back to (`rollback`) |
-| `resources`              | `[group:]kind:name` per line/comma |         | Limit the sync to these resources (`argocd app sync --resource`) |
+| `resources`              | `[group:]kind:name` per line/comma |         | Limit the sync, and the wait after it, to these resources (`argocd app sync --resource`); also scopes `wait` |
 
 ### Diff & wait - `diff`, `wait`, `deploy`, `get`, `rollback`
 
@@ -586,7 +618,7 @@ source type; they target the same selected source for multi-source apps.
 | input           | values                           | default | description                                                                     |
 |-----------------|----------------------------------|---------|---------------------------------------------------------------------------------|
 | `applications`  | JSON array \| newline/comma list |         | App names; overrides `application`                                              |
-| `restart`       | `false` \| kind / comma-list     | `false` | On no diff, restart these workloads                                             |
+| `restart`       | `false` \| kind / comma-list     | `false` | On no diff, restart these workloads; the wait is then scoped to them            |
 | `parallel`      | `true` \| `false`                | `true`  | Deploy multiple apps concurrently, max 8 at a time (`false` = one-at-a-time)    |
 | `fail-fast`     | `true` \| `false`                | `true`  | Stop after the first failure (sequential); ignored with `allow-failure`         |
 | `allow-failure` | `true` \| `false`                | `false` | Don't fail the job on app failures; deploy the rest. Implies `fail-fast: false` |
@@ -597,8 +629,8 @@ source type; they target the same selected source for multi-source apps.
 | output          | description                                                 |
 |-----------------|-------------------------------------------------------------|
 | `diff`          | `"true"`/`"false"` - whether `diff` found differences       |
-| `sync-status`   | last observed sync status                                   |
-| `health-status` | last observed health status                                 |
+| `sync-status`   | last observed sync status of the application (application-wide even for a scoped wait) |
+| `health-status` | last observed health status of the application (application-wide even for a scoped wait) |
 | `revision`      | synced revision                                             |
 | `images`        | (`get`) JSON array of deployed container images             |
 | `history`       | (`get`, `history`) JSON array of deployment history entries |

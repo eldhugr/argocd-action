@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals'
-import { findPodFailures, podFailureReason, waitForApp } from '../src/commands/wait.js'
+import { findPodFailures, ownedByScope, podFailureReason, waitForApp } from '../src/commands/wait.js'
 
 /** A client whose getApp always returns the same canned application. */
 const clientReturning = (application) => ({ getApp: async () => application })
@@ -400,6 +400,233 @@ describe('waitForApp pod fail-fast', () => {
     )
     await expect(promise).rejects.toThrow(/Timed out/)
     await expect(promise).rejects.not.toThrow(/not starting/)
+    expect(calls).toBe(0)
+  })
+})
+
+describe('waitForApp scoped to resources', () => {
+  const web = { group: 'apps', kind: 'Deployment', name: 'web' }
+  const WEB = { ...web, namespace: 'ns' }
+  const hpa = { group: 'autoscaling', kind: 'HorizontalPodAutoscaler', namespace: 'ns', name: 'web' }
+
+  /** An app whose HPA is legitimately OutOfSync, dragging the app-level sync down. */
+  const appWith = (webRes, extra = {}) => ({
+    status: {
+      operationState: { phase: 'Succeeded' },
+      sync: { status: 'OutOfSync', revision: 'abc123' },
+      health: { status: 'Healthy' },
+      resources: [
+        { ...WEB, status: 'Synced', health: { status: 'Healthy' }, ...webRes },
+        { ...hpa, status: 'OutOfSync', health: { status: 'Healthy' } }
+      ],
+      ...extra
+    }
+  })
+
+  const scopedOpts = (extra) =>
+    opts({ timeoutSeconds: 600, intervalMs: 1, forSync: true, forHealth: true, resources: [web], ...extra })
+
+  it('ignores an unrelated OutOfSync resource and reports both the scoped and app-level status', async () => {
+    const status = await waitForApp(clientReturning(appWith({})), 'app', scopedOpts())
+    // Outputs keep the application's own status; the scope carries the aggregate
+    // the wait actually tracked.
+    expect(status.syncStatus).toBe('OutOfSync')
+    expect(status.healthStatus).toBe('Healthy')
+    expect(status.scope).toEqual({ syncStatus: 'Synced', healthStatus: 'Healthy', resources: ['Deployment/ns/web'] })
+  })
+
+  it('still waits on a scoped resource that is itself OutOfSync, naming it in the timeout', async () => {
+    const promise = waitForApp(clientReturning(appWith({ status: 'OutOfSync' })), 'app', scopedOpts({ timeoutSeconds: 0 }))
+    await expect(promise).rejects.toThrow(/Deployment\/ns\/web sync=OutOfSync/)
+    await expect(promise).rejects.not.toThrow(/HorizontalPodAutoscaler/)
+  })
+
+  it('still waits on a scoped resource that is Progressing', async () => {
+    const promise = waitForApp(
+      clientReturning(appWith({ health: { status: 'Progressing' } })),
+      'app',
+      scopedOpts({ timeoutSeconds: 0 })
+    )
+    await expect(promise).rejects.toThrow(/Deployment\/ns\/web health=Progressing/)
+  })
+
+  it('resolves once the scoped resource settles, whatever the rest of the app does', async () => {
+    const apps = [appWith({ health: { status: 'Progressing' } }), appWith({})]
+    let i = 0
+    const client = { getApp: async () => apps[Math.min(i++, apps.length - 1)] }
+    const status = await waitForApp(client, 'app', scopedOpts())
+    expect(status.scope.healthStatus).toBe('Healthy')
+  })
+
+  it('leaves a resource with no health (ConfigMap) out of the health check', async () => {
+    const app = {
+      status: {
+        sync: { status: 'OutOfSync' },
+        health: { status: 'Degraded' },
+        resources: [{ group: '', kind: 'ConfigMap', namespace: 'ns', name: 'cfg', status: 'Synced' }, { ...hpa, status: 'OutOfSync' }]
+      }
+    }
+    const status = await waitForApp(
+      clientReturning(app),
+      'app',
+      scopedOpts({ resources: [{ group: '', kind: 'ConfigMap', name: 'cfg' }] })
+    )
+    expect(status.scope).toEqual({ syncStatus: 'Synced', healthStatus: 'Healthy', resources: ['ConfigMap/ns/cfg'] })
+  })
+
+  it('leaves a resource ArgoCD assigns no sync status to (a hook) out of the sync check', async () => {
+    const app = {
+      status: {
+        sync: { status: 'OutOfSync' },
+        health: { status: 'Healthy' },
+        resources: [{ group: 'batch', kind: 'Job', namespace: 'ns', name: 'migrate', hook: true, health: { status: 'Healthy' } }]
+      }
+    }
+    const status = await waitForApp(
+      clientReturning(app),
+      'app',
+      scopedOpts({ resources: [{ group: 'batch', kind: 'Job', name: 'migrate' }] })
+    )
+    expect(status.scope.syncStatus).toBe('Synced')
+  })
+
+  it('has nothing to wait on for a scoped resource that is not part of the app, and says so', async () => {
+    const lines = []
+    const status = await waitForApp(
+      clientReturning(appWith({})),
+      'app',
+      scopedOpts({ resources: [{ group: 'apps', kind: 'Deployment', name: 'typo' }], log: (m) => lines.push(m) })
+    )
+    expect(status.scope).toEqual({ syncStatus: 'Synced', healthStatus: 'Healthy', resources: [] })
+    expect(lines.join('\n')).toMatch(/Deployment\/typo is not part of app/)
+  })
+
+  it('matches the namespace only when the scope names one', async () => {
+    const app = {
+      status: {
+        sync: { status: 'OutOfSync' },
+        health: { status: 'Healthy' },
+        resources: [
+          { ...web, namespace: 'a', status: 'Synced', health: { status: 'Healthy' } },
+          { ...web, namespace: 'b', status: 'OutOfSync', health: { status: 'Healthy' } }
+        ]
+      }
+    }
+    // Namespaced scope: only ns "a" is selected, which is Synced.
+    const scopedToA = await waitForApp(clientReturning(app), 'app', scopedOpts({ resources: [{ ...web, namespace: 'a' }] }))
+    expect(scopedToA.scope.resources).toEqual(['Deployment/a/web'])
+    // Namespace-less scope: both are selected, and "b" is OutOfSync.
+    const both = waitForApp(clientReturning(app), 'app', scopedOpts({ timeoutSeconds: 0 }))
+    await expect(both).rejects.toThrow(/Deployment\/b\/web sync=OutOfSync/)
+  })
+
+  it('requires an exact group match, like ArgoCD selective sync', async () => {
+    const lines = []
+    // `Deployment:web` (core group) does not select apps/Deployment web.
+    const status = await waitForApp(
+      clientReturning(appWith({ status: 'OutOfSync' })),
+      'app',
+      scopedOpts({ resources: [{ group: '', kind: 'Deployment', name: 'web' }], log: (m) => lines.push(m) })
+    )
+    expect(status.scope.resources).toEqual([])
+    expect(lines.join('\n')).toMatch(/not part of app/)
+  })
+
+  it('keeps the operation check app-level', async () => {
+    const app = { operation: { sync: {} }, ...appWith({}) }
+    const promise = waitForApp(clientReturning(app), 'app', scopedOpts({ timeoutSeconds: 0 }))
+    await expect(promise).rejects.toThrow(/operation pending/)
+  })
+
+  it('does not fail-fast on an unrelated Degraded resource', async () => {
+    const app = appWith({}, { health: { status: 'Degraded' } })
+    app.status.resources[1].health = { status: 'Degraded', message: 'unable to fetch metrics' }
+    const client = { getApp: async () => app, getResourceTree: async () => ({ nodes: [] }) }
+    const status = await waitForApp(client, 'app', scopedOpts())
+    expect(status.healthStatus).toBe('Degraded')
+    expect(status.scope.healthStatus).toBe('Healthy')
+  })
+
+  it('fails fast when a scoped resource is Degraded, reporting only scoped problems', async () => {
+    const app = appWith({ health: { status: 'Degraded', message: 'ProgressDeadlineExceeded' } }, { health: { status: 'Degraded' } })
+    app.status.resources[1].health = { status: 'Degraded', message: 'hpa noise' }
+    const client = { getApp: async () => app, getResourceTree: async () => ({ nodes: [] }) }
+    const promise = waitForApp(client, 'app', scopedOpts())
+    await expect(promise).rejects.toThrow(/Rollout Degraded for app.*ProgressDeadlineExceeded/)
+    await expect(promise).rejects.not.toThrow(/hpa noise/)
+  })
+
+  // Resource tree: Deployment web -> ReplicaSet -> Pod, and an unrelated
+  // Deployment other -> ReplicaSet -> Pod, each Pod stuck with `reason`.
+  const tree = ({ webReason, otherReason }) => ({
+    nodes: [
+      { ...WEB, uid: 'd1' },
+      { group: 'apps', kind: 'ReplicaSet', namespace: 'ns', name: 'web-6f9', uid: 'r1', parentRefs: [{ ...WEB, uid: 'd1' }] },
+      { group: 'apps', kind: 'Deployment', namespace: 'ns', name: 'other', uid: 'd2' },
+      { group: 'apps', kind: 'ReplicaSet', namespace: 'ns', name: 'other-a1', uid: 'r2', parentRefs: [{ group: 'apps', kind: 'Deployment', namespace: 'ns', name: 'other', uid: 'd2' }] },
+      ...(webReason
+        ? [{ kind: 'Pod', namespace: 'ns', name: 'web-6f9-x', uid: 'p1', parentRefs: [{ group: 'apps', kind: 'ReplicaSet', namespace: 'ns', name: 'web-6f9', uid: 'r1' }], info: [{ name: 'Status Reason', value: webReason }] }]
+        : []),
+      ...(otherReason
+        ? [{ kind: 'Pod', namespace: 'ns', name: 'other-a1-y', uid: 'p2', parentRefs: [{ group: 'apps', kind: 'ReplicaSet', namespace: 'ns', name: 'other-a1', uid: 'r2' }], info: [{ name: 'Status Reason', value: otherReason }] }]
+        : [])
+    ]
+  })
+
+  it('findPodFailures only reports Pods owned by a scoped resource', () => {
+    const t = tree({ webReason: 'CrashLoopBackOff', otherReason: 'ImagePullBackOff' })
+    expect(findPodFailures(t).map((f) => f.name).sort()).toEqual(['other-a1-y', 'web-6f9-x'])
+    expect(findPodFailures(t, [web]).map((f) => f.name)).toEqual(['web-6f9-x'])
+    expect(findPodFailures(t, [{ group: 'apps', kind: 'Deployment', name: 'other' }]).map((f) => f.name)).toEqual(['other-a1-y'])
+    // A parentRef whose node is missing from the tree is still matched on its identity.
+    const orphanRef = { nodes: [{ kind: 'Pod', name: 'p', parentRefs: [{ ...WEB, uid: 'gone' }], info: [{ name: 'Status Reason', value: 'ErrImagePull' }] }] }
+    expect(findPodFailures(orphanRef, [web]).map((f) => f.name)).toEqual(['p'])
+    // A bare Pod named in the scope matches itself.
+    const barePod = { nodes: [{ kind: 'Pod', namespace: 'ns', name: 'solo', info: [{ name: 'Status Reason', value: 'ErrImagePull' }] }] }
+    expect(findPodFailures(barePod, [{ group: '', kind: 'Pod', name: 'solo' }]).map((f) => f.name)).toEqual(['solo'])
+  })
+
+  it('ownedByScope survives a parentRefs cycle', () => {
+    const a = { kind: 'ReplicaSet', name: 'a', uid: 'a', parentRefs: [{ uid: 'b' }] }
+    const b = { kind: 'ReplicaSet', name: 'b', uid: 'b', parentRefs: [{ uid: 'a' }] }
+    const byUid = new Map([['a', a], ['b', b]])
+    expect(ownedByScope(a, byUid, [web])).toBe(false)
+  })
+
+  it('ignores a stuck Pod of an unrelated workload during a scoped wait', async () => {
+    const progressing = appWith({ health: { status: 'Progressing' } })
+    const client = clientPolling([
+      { app: progressing, tree: tree({ otherReason: 'ImagePullBackOff' }) },
+      { app: progressing, tree: tree({ otherReason: 'ImagePullBackOff' }) }, // unscoped, this poll would abort (image threshold 2)
+      { app: appWith({}), tree: { nodes: [] } }
+    ])
+    const status = await waitForApp(client, 'app', scopedOpts({ podCheckIntervalMs: 0 }))
+    expect(status.scope.healthStatus).toBe('Healthy')
+  })
+
+  it('still fails fast on a stuck Pod owned by the scoped workload', async () => {
+    const progressing = appWith({ health: { status: 'Progressing' } })
+    const client = clientPolling([
+      { app: progressing, tree: tree({ webReason: 'ImagePullBackOff', otherReason: 'ImagePullBackOff' }) },
+      { app: progressing, tree: tree({ webReason: 'ImagePullBackOff', otherReason: 'ImagePullBackOff' }) }
+    ])
+    const promise = waitForApp(client, 'app', scopedOpts({ podCheckIntervalMs: 0 }))
+    await expect(promise).rejects.toThrow(/Pod web-6f9-x for app is not starting: ImagePullBackOff/)
+  })
+
+  it('does not fetch the resource tree while the scoped resources are Healthy, even if the app is not', async () => {
+    let calls = 0
+    const app = appWith({}, { health: { status: 'Progressing' } })
+    app.status.resources[1].health = { status: 'Progressing' }
+    const client = {
+      getApp: async () => app,
+      getResourceTree: async () => {
+        calls += 1
+        return { nodes: [] }
+      }
+    }
+    const status = await waitForApp(client, 'app', scopedOpts({ podCheckIntervalMs: 0 }))
+    expect(status.scope.healthStatus).toBe('Healthy')
     expect(calls).toBe(0)
   })
 })

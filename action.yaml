@@ -102,7 +102,7 @@ inputs:
     description: 'Target Git revision to sync to (command: sync), or the history revision to roll back to (command: rollback)'
     required: false
   resources:
-    description: 'Limit the sync to specific resources, one per line or comma-separated, each as [group:]kind:name (e.g. apps:Deployment:web or :Service:web). Mirrors `argocd app sync --resource` (command: sync, deploy)'
+    description: 'Limit the sync to specific resources, one per line or comma-separated, each as [group:]kind:name (e.g. apps:Deployment:web or :Service:web). Mirrors `argocd app sync --resource`. The wait that follows is scoped to the same resources - their sync/health is what is checked, so an unrelated resource that is legitimately OutOfSync does not hold it up. For `wait`, scopes the wait alone (command: sync, deploy, wait)'
     required: false
 
   # --- diff ---
@@ -146,7 +146,7 @@ inputs:
     description: 'List of application names to deploy with the same settings - a JSON array of names (e.g. ["app.stage.comments","app.dev.comments"]) or a newline/comma-separated list. Takes precedence over `application` (command: deploy)'
     required: false
   restart:
-    description: 'When there is no rendered diff, restart these workloads instead of doing nothing. `false` (default, off) or an explicit kind / comma-separated kinds, e.g. `Deployment`, `StatefulSet`, or `Deployment,StatefulSet` (command: deploy)'
+    description: 'When there is no rendered diff, restart these workloads instead of doing nothing. `false` (default, off) or an explicit kind / comma-separated kinds, e.g. `Deployment`, `StatefulSet`, or `Deployment,StatefulSet`. The wait after a restart is scoped to the restarted workloads: only their sync/health is checked, not the whole application (command: deploy)'
     required: false
     default: 'false'
   parallel:
@@ -175,9 +175,9 @@ outputs:
   diff:
     description: '"true" when the diff command found differences, otherwise "false"'
   sync-status:
-    description: 'Last observed sync status (e.g. Synced, OutOfSync)'
+    description: 'Last observed sync status of the application (e.g. Synced, OutOfSync). Always application-wide, even when the wait was scoped to specific resources (restart, or `resources`)'
   health-status:
-    description: 'Last observed health status (e.g. Healthy, Progressing, Degraded)'
+    description: 'Last observed health status of the application (e.g. Healthy, Progressing, Degraded). Always application-wide, even when the wait was scoped to specific resources'
   revision:
     description: 'Synced revision of the application'
   images:

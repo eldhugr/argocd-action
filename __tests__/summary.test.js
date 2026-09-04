@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals'
-import { appLink } from '../src/summary.js'
+import { appLink, statusCell } from '../src/summary.js'
 
 describe('appLink', () => {
   it('returns just the label when the server is unknown', () => {
@@ -23,5 +23,21 @@ describe('appLink', () => {
   it('url-encodes the namespace and name', () => {
     const out = appLink('a b', { baseUrl: 'https://argo.example', appNamespace: 'n s' })
     expect(out).toContain('/applications/n%20s/a%20b)')
+  })
+})
+
+describe('statusCell', () => {
+  it('is just the application status when the wait was not scoped', () => {
+    expect(statusCell('Synced', undefined)).toBe('Synced')
+    expect(statusCell('', undefined)).toBe('Unknown')
+  })
+
+  it('is just the status when the scoped and application statuses agree', () => {
+    expect(statusCell('Healthy', 'Healthy')).toBe('Healthy')
+  })
+
+  it('leads with the scoped status and adds the differing application status', () => {
+    expect(statusCell('OutOfSync', 'Synced')).toBe('Synced (app OutOfSync)')
+    expect(statusCell('Degraded', 'Healthy')).toBe('Healthy (app Degraded)')
   })
 })

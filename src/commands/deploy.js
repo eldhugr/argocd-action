@@ -6,7 +6,7 @@ import { renderUnifiedDiff, imageChanges } from '../diff.js'
 import { waitForApp } from './wait.js'
 import { restartResources } from './restart.js'
 import { buildSyncBody, readSyncOptions } from './sync.js'
-import { appLink, code, escapeCell, fail, imagesCell, ok, shortImage, table, writeSummary } from '../summary.js'
+import { appLink, code, escapeCell, fail, imagesCell, ok, shortImage, statusCell, table, writeSummary } from '../summary.js'
 
 /**
  * The `deploy` umbrella command. For each application it performs the same
@@ -164,13 +164,22 @@ async function deployOne(client, app, settings) {
 
   // 3. Rendered diff → sync. No diff → restart the chosen workloads (if any),
   //    otherwise nothing: the app is already in its desired state.
+  //
+  //    `waitOn` is the set of resources the wait below is scoped to. A full sync
+  //    and a no-op leave it empty (wait on the whole app). A selective sync
+  //    (`resources`) and a restart only touch some resources, so only those are
+  //    waited on - an unrelated resource that is legitimately OutOfSync (an HPA,
+  //    say) must not turn a successful restart into a sync-wait timeout.
+  let waitOn = []
   if (diff.hasDiff) {
     log(`Syncing ${app}...`)
     await client.sync(app, settings.syncBody)
     result.action = 'sync'
+    waitOn = settings.syncBody.resources || []
   } else if (settings.restartKinds.length > 0) {
-    const n = await restartResources(client, app, { kinds: settings.restartKinds, log })
-    result.action = `restart(${n})`
+    const restarted = await restartResources(client, app, { kinds: settings.restartKinds, log })
+    result.action = `restart(${restarted.length})`
+    waitOn = restarted
   } else {
     log(`No diff for ${app} - nothing to do.`)
     result.action = 'none'
@@ -185,6 +194,7 @@ async function deployOne(client, app, settings) {
     forHealth: settings.forHealth,
     forOperation: settings.forOperation,
     failOnRolloutFailure: settings.failOnRolloutFailure,
+    resources: waitOn,
     refresh: result.action !== 'none' ? settings.refresh : undefined,
     log
   })
@@ -192,6 +202,9 @@ async function deployOne(client, app, settings) {
   result.healthStatus = status.healthStatus
   result.revision = status.revision
   result.images = status.images
+  // The scoped aggregate (when the wait was scoped) drives the summary's
+  // Sync/Health cells; like diffText it stays out of the `results` output.
+  if (status.scope) result.scope = status.scope
   result.status = statusForAction(result.action)
   return result
 }
@@ -283,9 +296,9 @@ export async function run(client, app) {
   const succeeded = results.filter((r) => !r.error)
   const outcome = failures.length === 0 ? 'success' : succeeded.length === 0 ? 'failure' : 'partial'
 
-  // `diffText`/`imageChanges` are summary-only; keep them out of the output so
-  // its documented shape stays stable.
-  core.setOutput('results', JSON.stringify(results.map(({ diffText, imageChanges: _i, ...r }) => r)))
+  // `diffText`/`imageChanges`/`scope` are summary-only; keep them out of the
+  // output so its documented shape stays stable.
+  core.setOutput('results', JSON.stringify(results.map(({ diffText, imageChanges: _i, scope: _s, ...r }) => r)))
   core.setOutput('outcome', outcome)
   // `summary` groups names by status so a downstream step can render "updated /
   // not found / forbidden / failed" without reparsing `results`. The names that
@@ -364,7 +377,11 @@ async function reportStatus(client, results, outcome) {
   core.info(`Deploy ${outcome}: ${succeeded.length} succeeded, ${failed.length} failed.`)
   for (const r of results) {
     if (r.error) core.info(`  ✗ ${r.app}: ${r.error}`)
-    else core.info(`  ✓ ${r.app} (${r.action}) sync=${r.syncStatus} health=${r.healthStatus}`)
+    else {
+      const sync = statusCell(r.syncStatus, r.scope?.syncStatus)
+      const health = statusCell(r.healthStatus, r.scope?.healthStatus)
+      core.info(`  ✓ ${r.app} (${r.action}) sync=${sync} health=${health}`)
+    }
   }
 
   const plural = (n) => (n === 1 ? 'application' : 'applications')
@@ -381,8 +398,8 @@ async function reportStatus(client, results, outcome) {
       : [
           appLink(r.app, client),
           resultLabel(r.action),
-          r.syncStatus || 'Unknown',
-          r.healthStatus || 'Unknown',
+          statusCell(r.syncStatus, r.scope?.syncStatus),
+          statusCell(r.healthStatus, r.scope?.healthStatus),
           detailsCell(r)
         ]
   )
@@ -391,6 +408,16 @@ async function reportStatus(client, results, outcome) {
     '',
     table(['Application', 'Result', 'Sync', 'Health', 'Details'], rows)
   ]
+  // When a wait was scoped (restart / selective sync), the Sync and Health cells
+  // lead with the selected resources' status and add the application-wide one
+  // in parentheses if it differs; say so once, so `Synced (app OutOfSync)` reads
+  // as intended rather than as a contradiction.
+  if (results.some((r) => r.scope)) {
+    lines.push(
+      '',
+      'Sync/Health show the restarted or selectively synced resources; where the whole application differs, its status follows in parentheses.'
+    )
+  }
   // Per-application unified diff (when unified-diff is set), shown expanded under
   // a per-app heading. Secret values are already masked in the rendered text.
   // Apps without a rendered diff add nothing.

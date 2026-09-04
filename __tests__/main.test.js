@@ -46,17 +46,46 @@ const helmApp = (name) => ({
       { id: 2, revision: 'abc123' }
     ],
     resources: [
-      { kind: 'Service', namespace: 'comments', name: 'comments', version: 'v1' },
+      {
+        kind: 'Service',
+        namespace: 'comments',
+        name: 'comments',
+        version: 'v1',
+        status: 'Synced',
+        health: { status: 'Healthy' }
+      },
       {
         group: 'apps',
         version: 'v1',
         kind: 'Deployment',
         namespace: 'comments',
-        name: 'comments'
+        name: 'comments',
+        status: 'Synced',
+        health: { status: 'Healthy' }
       }
     ]
   }
 })
+
+/**
+ * The same app with a legitimately OutOfSync HPA: the app-level sync status is
+ * OutOfSync while the Deployment/Service themselves are Synced and Healthy. An
+ * unscoped wait for Synced would never finish on it.
+ */
+const driftedApp = (name) => {
+  const a = helmApp(name)
+  a.status.sync.status = 'OutOfSync'
+  a.status.resources.push({
+    group: 'autoscaling',
+    version: 'v2',
+    kind: 'HorizontalPodAutoscaler',
+    namespace: 'comments',
+    name: 'comments',
+    status: 'OutOfSync',
+    health: { status: 'Healthy' }
+  })
+  return a
+}
 
 beforeAll(async () => {
   server = http.createServer((req, res) => {
@@ -322,6 +351,21 @@ describe('wait', () => {
     expect(core.setOutput).toHaveBeenCalledWith('sync-status', 'Synced')
     expect(core.setOutput).toHaveBeenCalledWith('health-status', 'Healthy')
   })
+
+  it('scopes a standalone wait to `resources`', async () => {
+    appResponse = driftedApp
+    setInputs(
+      baseInputs({ command: 'wait', timeout: '30', refresh: 'false', resources: 'apps:Deployment:comments, :Service:comments' })
+    )
+
+    await run()
+
+    expect(core.setFailed).not.toHaveBeenCalled()
+    expect(core.setOutput).toHaveBeenCalledWith('sync-status', 'OutOfSync')
+    const summary = core.summary.addRaw.mock.calls.map((c) => c[0]).join('\n')
+    expect(summary).toContain('2 selected resource(s) of `app.stage.comments` are Synced and Healthy')
+    expect(summary).toContain('| ✓ Ready | Synced (app OutOfSync) | Healthy |')
+  })
 })
 
 describe('deploy (single app)', () => {
@@ -350,6 +394,48 @@ describe('deploy (single app)', () => {
     })
     expect(core.setOutput).toHaveBeenCalledWith('diff', 'false')
   })
+
+  it('scopes the post-restart wait to the restarted workloads, ignoring an unrelated OutOfSync resource', async () => {
+    appResponse = driftedApp
+    managedResponse = sameItems()
+    setInputs(
+      baseInputs({ command: 'deploy', refresh: 'false', timeout: '30', restart: 'Deployment' })
+    )
+
+    await run()
+
+    // Unscoped, this would have timed out waiting for the app to be Synced.
+    expect(core.setFailed).not.toHaveBeenCalled()
+    expect(interactions.restarts).toHaveLength(1)
+    expect(core.setOutput).toHaveBeenCalledWith('outcome', 'success')
+    // Outputs keep the application's own status ...
+    expect(core.setOutput).toHaveBeenCalledWith('sync-status', 'OutOfSync')
+    expect(core.setOutput).toHaveBeenCalledWith('health-status', 'Healthy')
+    const results = JSON.parse(core.setOutput.mock.calls.find((c) => c[0] === 'results')[1])
+    expect(results[0]).toMatchObject({ status: 'restarted', action: 'restart(1)', syncStatus: 'OutOfSync' })
+    expect(results[0].scope).toBeUndefined()
+    // ... while the summary leads with what the wait tracked.
+    const summary = core.summary.addRaw.mock.calls.map((c) => c[0]).join('\n')
+    expect(summary).toContain('| ✓ Restarted | Synced (app OutOfSync) | Healthy |')
+    expect(summary).toContain('Sync/Health show the restarted or selectively synced resources')
+    const log = core.info.mock.calls.map((c) => c[0]).join('\n')
+    expect(log).toContain('Waiting on 1 selected resource(s) only: Deployment/comments/comments')
+  })
+
+  it('waits on the whole application after a full sync', async () => {
+    appResponse = driftedApp
+    managedResponse = diffItems()
+    // timeout 0 is rejected by parseNumber's positive check, so use a tiny wait
+    // and a fast first poll: the deadline trips on the poll after the first.
+    setInputs(baseInputs({ command: 'deploy', refresh: 'false', timeout: '0.001' }))
+
+    await run()
+
+    expect(interactions.syncs).toHaveLength(1)
+    expect(core.setFailed).toHaveBeenCalledWith(expect.stringMatching(/Timed out .* \(sync=OutOfSync\)/))
+    const log = core.info.mock.calls.map((c) => c[0]).join('\n')
+    expect(log).not.toContain('selected resource(s) only')
+  }, 10000)
 
   it('does nothing on no diff when restart is off (default)', async () => {
     managedResponse = sameItems()
@@ -466,7 +552,8 @@ describe('deploy (multiple apps)', () => {
 })
 
 describe('deploy (failure handling)', () => {
-  // Make one specific app report a failed operation so its wait throws.
+  // Make one specific app report a failed operation so its wait throws. Its
+  // resources fail too, so the scoped post-restart wait sees the failure as well.
   const withFailingApp = (badName) => {
     appResponse = (name) => {
       const a = helmApp(name)
@@ -474,6 +561,10 @@ describe('deploy (failure handling)', () => {
         a.status.sync.status = 'OutOfSync'
         a.status.health.status = 'Degraded'
         a.status.operationState = { phase: 'Failed', message: 'boom: sync failed' }
+        for (const r of a.status.resources) {
+          r.status = 'OutOfSync'
+          r.health = { status: 'Degraded' }
+        }
       }
       return a
     }
@@ -716,6 +807,21 @@ describe('sync', () => {
       { group: 'apps', kind: 'Deployment', name: 'comments' },
       { group: '', kind: 'Service', name: 'comments' }
     ])
+  })
+
+  it('scopes the wait after a selective sync to the same resources', async () => {
+    appResponse = driftedApp
+    setInputs(
+      baseInputs({ command: 'sync', refresh: 'false', timeout: '30', resources: 'apps:Deployment:comments' })
+    )
+
+    await run()
+
+    expect(core.setFailed).not.toHaveBeenCalled()
+    expect(core.setOutput).toHaveBeenCalledWith('sync-status', 'OutOfSync')
+    const summary = core.summary.addRaw.mock.calls.map((c) => c[0]).join('\n')
+    expect(summary).toContain('synced (1 selected resource(s))')
+    expect(summary).toContain('| ✓ Synced | Synced (app OutOfSync) | Healthy |')
   })
 })
 

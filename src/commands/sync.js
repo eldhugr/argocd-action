@@ -1,8 +1,12 @@
 import * as core from '@actions/core'
 import { parseBool, parseNumber } from '../config.js'
-import { parseList } from '../util.js'
+import { parseList, parseResources } from '../util.js'
 import { waitForApp } from './wait.js'
-import { appLink, code, imagesCell, ok, table, writeSummary } from '../summary.js'
+import { appLink, code, imagesCell, ok, statusCell, table, writeSummary } from '../summary.js'
+
+// Re-exported for callers/tests that import it from here; it lives in util.js so
+// the wait command can use it too without a circular import.
+export { parseResources }
 
 /**
  * Build an ArgoCD ApplicationSyncRequest body from the high-level options.
@@ -106,28 +110,6 @@ export function warnUnknownSyncOptions(options) {
   }
 }
 
-/**
- * Parse the `resources` input into ArgoCD SyncOperationResource entries that
- * scope a sync to specific resources. Each newline/comma item is
- * `[group:]kind:name` (mirrors `argocd app sync --resource`); the group is blank
- * for core resources, given as either `:Service:web` or just `Service:web`.
- */
-export function parseResources(raw) {
-  return parseList(raw).map((item) => {
-    const parts = item.split(':').map((s) => s.trim())
-    const spec =
-      parts.length === 2
-        ? { group: '', kind: parts[0], name: parts[1] }
-        : parts.length === 3
-          ? { group: parts[0], kind: parts[1], name: parts[2] }
-          : null
-    if (!spec || !spec.kind || !spec.name) {
-      throw new Error(`Invalid resource "${item}" - expected [group:]kind:name (e.g. apps:Deployment:web or :Service:web)`)
-    }
-    return spec
-  })
-}
-
 /** Read the sync options shared by the `sync` and `deploy` commands. */
 export function readSyncOptions() {
   return {
@@ -158,24 +140,37 @@ export async function run(client, app) {
     return
   }
 
+  // A selective sync (`resources`) only touches the listed resources, so the
+  // wait is scoped to them as well - like `argocd app sync --resource`, an
+  // unrelated resource that is legitimately OutOfSync must not hold it up.
   const status = await waitForApp(client, app, {
     timeoutSeconds: parseNumber(core.getInput('timeout'), 600),
     forSync: parseBool(core.getInput('wait-for-sync'), true),
     forHealth: parseBool(core.getInput('wait-for-health'), true),
     forOperation: parseBool(core.getInput('wait-for-operation'), true),
     failOnRolloutFailure: parseBool(core.getInput('fail-on-rollout-failure'), true),
+    resources: body.resources || [],
     refresh: 'normal'
   })
   core.setOutput('sync-status', status.syncStatus)
   core.setOutput('health-status', status.healthStatus)
   core.setOutput('revision', status.revision)
 
+  const scoped = status.scope ? ` (${status.scope.resources.length} selected resource(s))` : ''
   await writeSummary('ArgoCD Sync', [
-    `**${code(app)} synced.**`,
+    `**${code(app)} synced${scoped}.**`,
     '',
     table(
       ['Application', 'Result', 'Sync', 'Health', 'Details'],
-      [[appLink(app, client), ok('Synced'), status.syncStatus, status.healthStatus, imagesCell(status.images)]]
+      [
+        [
+          appLink(app, client),
+          ok('Synced'),
+          statusCell(status.syncStatus, status.scope?.syncStatus),
+          statusCell(status.healthStatus, status.scope?.healthStatus),
+          imagesCell(status.images)
+        ]
+      ]
     )
   ])
 }
