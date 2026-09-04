@@ -30,7 +30,7 @@ jobs:
           cache: npm
 
       - name: Remove dist/ Directory
-        run: npx rimraf ./dist
+        run: rm -rf dist
 
       - name: Install Dependencies
         run: npm ci
