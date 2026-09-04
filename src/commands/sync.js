@@ -128,6 +128,10 @@ export function readSyncOptions() {
 
 export async function run(client, app) {
   const body = buildSyncBody(readSyncOptions())
+  // Snapshot the operation ArgoCD reports before triggering ours, so the wait
+  // can tell a fresh failure from history (waitForApp's priorOperation). A
+  // dry run produces nothing to wait for, so it needs no snapshot.
+  const priorOperation = body.dryRun ? undefined : (await client.getApp(app)).status?.operationState
   core.info(`Syncing ${app}...`)
   await client.sync(app, body)
 
@@ -150,6 +154,7 @@ export async function run(client, app) {
     forOperation: parseBool(core.getInput('wait-for-operation'), true),
     failOnRolloutFailure: parseBool(core.getInput('fail-on-rollout-failure'), true),
     resources: body.resources || [],
+    priorOperation,
     refresh: 'normal'
   })
   core.setOutput('sync-status', status.syncStatus)

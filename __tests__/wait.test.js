@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals'
-import { findPodFailures, ownedByScope, podFailureReason, waitForApp } from '../src/commands/wait.js'
+import { findPodFailures, isPriorOperation, ownedByScope, podFailureReason, waitForApp } from '../src/commands/wait.js'
 
 /** A client whose getApp always returns the same canned application. */
 const clientReturning = (application) => ({ getApp: async () => application })
@@ -628,5 +628,96 @@ describe('waitForApp scoped to resources', () => {
     const status = await waitForApp(client, 'app', scopedOpts({ podCheckIntervalMs: 0 }))
     expect(status.scope.healthStatus).toBe('Healthy')
     expect(calls).toBe(0)
+  })
+})
+
+describe('isPriorOperation', () => {
+  const prior = { phase: 'Failed', startedAt: '2026-09-01T10:00:00Z', finishedAt: '2026-09-01T10:00:05Z' }
+
+  it('recognises the same finished operation by its timestamps', () => {
+    expect(isPriorOperation({ ...prior, message: 'x' }, prior)).toBe(true)
+  })
+
+  it('is false for a newer operation, or when there is nothing to compare', () => {
+    expect(isPriorOperation({ ...prior, startedAt: '2026-09-01T11:00:00Z', finishedAt: '2026-09-01T11:00:02Z' }, prior)).toBe(false)
+    expect(isPriorOperation(undefined, prior)).toBe(false)
+    expect(isPriorOperation(prior, undefined)).toBe(false)
+  })
+
+  it('never treats an operation that was still running at the snapshot as history', () => {
+    const running = { phase: 'Running', startedAt: prior.startedAt }
+    expect(isPriorOperation(prior, running)).toBe(false)
+  })
+})
+
+describe('waitForApp prior operation', () => {
+  const T = (m, s) => `2026-09-01T10:${m}:${s}Z`
+  const oldFailed = { phase: 'Failed', message: 'old: sync failed', startedAt: T('00', '00'), finishedAt: T('00', '05') }
+  const newFailed = { phase: 'Failed', message: 'new: sync failed', startedAt: T('10', '00'), finishedAt: T('10', '03') }
+  // An app mid-rollout (Progressing, Synced) whose operationState is `op`.
+  const rolling = (op) => ({
+    status: {
+      operationState: op,
+      sync: { status: 'Synced' },
+      health: { status: 'Progressing' },
+      resources: [{ group: 'apps', kind: 'Deployment', namespace: 'ns', name: 'web', status: 'Synced', health: { status: 'Progressing' } }]
+    }
+  })
+  const healthyAfter = {
+    status: {
+      operationState: oldFailed,
+      sync: { status: 'Synced' },
+      health: { status: 'Healthy' }
+    }
+  }
+  const waitOpts = (extra) => opts({ forSync: true, forHealth: true, intervalMs: 1, ...extra })
+
+  it('ignores a Failed operation that had already finished before the caller acted', async () => {
+    // Timed out (deadline now) rather than aborted; and the stale message is
+    // not quoted as the reason.
+    const promise = waitForApp(clientReturning(rolling(oldFailed)), 'app', waitOpts({ priorOperation: oldFailed }))
+    await expect(promise).rejects.toThrow(/Timed out/)
+    await expect(promise).rejects.not.toThrow(/Operation failed/)
+    await expect(promise).rejects.not.toThrow(/old: sync failed/)
+  })
+
+  it('lets a restart-style wait complete despite the stale failure', async () => {
+    const apps = [rolling(oldFailed), healthyAfter]
+    let i = 0
+    const lines = []
+    const client = { getApp: async () => apps[Math.min(i++, apps.length - 1)] }
+    const status = await waitForApp(client, 'app', waitOpts({ timeoutSeconds: 600, priorOperation: oldFailed, log: (m) => lines.push(m) }))
+    expect(status.healthStatus).toBe('Healthy')
+    expect(lines.join('\n')).toContain('operation=Failed (prior, ignored)')
+  })
+
+  it('still fails fast on a Failed operation newer than the snapshot', async () => {
+    const promise = waitForApp(clientReturning(rolling(newFailed)), 'app', waitOpts({ timeoutSeconds: 600, priorOperation: oldFailed }))
+    await expect(promise).rejects.toThrow(/Operation failed for app: operation: new: sync failed/)
+  })
+
+  it('treats the failure of an operation that was still running at the snapshot as news', async () => {
+    const running = { phase: 'Running', startedAt: newFailed.startedAt }
+    const promise = waitForApp(clientReturning(rolling(newFailed)), 'app', waitOpts({ timeoutSeconds: 600, priorOperation: running }))
+    await expect(promise).rejects.toThrow(/Operation failed/)
+  })
+
+  it('without a snapshot, any finished Failed operation is terminal (standalone wait)', async () => {
+    const promise = waitForApp(clientReturning(rolling(oldFailed)), 'app', waitOpts({ timeoutSeconds: 600 }))
+    await expect(promise).rejects.toThrow(/Operation failed for app: operation: old: sync failed/)
+  })
+
+  it('does not quote a successful operation message as a problem', async () => {
+    const app = rolling({ phase: 'Succeeded', message: 'successfully synced (all tasks run)', startedAt: T('00', '00'), finishedAt: T('00', '05') })
+    app.status.sync.status = 'OutOfSync'
+    const promise = waitForApp(clientReturning(app), 'app', waitOpts())
+    await expect(promise).rejects.toThrow(/Timed out .*\(sync=OutOfSync, health=Progressing\)/)
+    await expect(promise).rejects.not.toThrow(/successfully synced/)
+  })
+
+  it('still quotes the message of a running operation on a timeout', async () => {
+    const app = rolling({ phase: 'Running', message: 'waiting for healthy state of apps/Deployment/web', startedAt: T('10', '00') })
+    const promise = waitForApp(clientReturning(app), 'app', waitOpts())
+    await expect(promise).rejects.toThrow(/waiting for healthy state/)
   })
 })

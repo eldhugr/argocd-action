@@ -30557,7 +30557,26 @@ function aggregateScope(selected) {
 }
 
 /**
+ * Is `op` (the app's current `status.operationState`) the very operation the
+ * caller saw *before* it acted, i.e. history rather than the result of what we
+ * are waiting for? A restart is a resource action, not an operation, so after
+ * it ArgoCD keeps reporting the previous sync's outcome - a failed one must not
+ * abort the post-restart wait. Compared by identity (start and finish
+ * timestamps, both server-side), never by the runner's clock, so clock skew
+ * cannot confuse it. A `prior` that had not finished yet is never history: its
+ * outcome, whenever it lands, is news for this wait.
+ */
+function isPriorOperation(op, prior) {
+  if (!op || !prior || !prior.finishedAt) return false
+  return op.startedAt === prior.startedAt && op.finishedAt === prior.finishedAt
+}
+
+/**
  * Evaluate whether the application currently satisfies the wait conditions.
+ *
+ * `priorOperation` is the operation state observed before the caller acted;
+ * that operation's outcome is ignored as history (see isPriorOperation).
+ * Without it, any finished Failed/Error operation is treated as terminal.
  *
  * With `resources` set the wait is *scoped*: the sync/health conditions are
  * judged on those `status.resources` entries only (like `argocd app wait
@@ -30567,11 +30586,12 @@ function aggregateScope(selected) {
  * longer) part of the app has nothing to wait on. The operation check stays
  * app-level either way, since operations are.
  */
-function evaluate(app, { forSync, forHealth, forOperation, resources = [] }) {
+function evaluate(app, { forSync, forHealth, forOperation, resources = [], priorOperation }) {
   const status = app.status || {};
   const syncStatus = status.sync?.status || 'Unknown';
   const healthStatus = status.health?.status || 'Unknown';
   const opPhase = status.operationState?.phase;
+  const operationStale = isPriorOperation(status.operationState, priorOperation);
   // `app.operation` is set while an operation is queued but not yet started.
   const operationPending =
     Boolean(app.operation) || opPhase === 'Running' || opPhase === 'Terminating';
@@ -30607,9 +30627,11 @@ function evaluate(app, { forSync, forHealth, forOperation, resources = [] }) {
     if (forHealth && healthStatus !== 'Healthy') reasons.push(`health=${healthStatus}`);
   }
 
-  // Fail fast: a finished-but-failed operation will never satisfy the wait.
+  // Fail fast: a finished-but-failed operation will never satisfy the wait -
+  // unless it is the one that had already finished before the caller acted,
+  // which says nothing about this wait (a restart leaves it in place).
   const operationFailed =
-    forOperation && (opPhase === 'Failed' || opPhase === 'Error') && !app.operation;
+    forOperation && (opPhase === 'Failed' || opPhase === 'Error') && !app.operation && !operationStale;
 
   // Fail fast: `Degraded` means Kubernetes/ArgoCD has given up on the rollout
   // (e.g. a Deployment past its progressDeadlineSeconds, or a failing resource
@@ -30625,6 +30647,7 @@ function evaluate(app, { forSync, forHealth, forOperation, resources = [] }) {
     effectiveHealth,
     scope,
     opPhase,
+    operationStale,
     operationPending,
     done: reasons.length === 0,
     reasons,
@@ -30755,12 +30778,16 @@ function findPodFailures(tree, resources = []) {
  * Collect human-readable problem descriptions from an application's status -
  * the operation message, app conditions, and any non-Healthy resources (only
  * the scoped ones, for a scoped wait) - so a failure/timeout can report *why*
- * rather than just the state.
+ * rather than just the state. The operation message is left out when it is not
+ * a problem: a successful operation's ("successfully synced ..."), or that of
+ * the operation that had already finished before the caller acted.
  */
-function describeProblems(application, resources = []) {
+function describeProblems(application, { resources = [], priorOperation } = {}) {
   const problems = [];
   const op = application.status?.operationState;
-  if (op?.message) problems.push(`operation: ${op.message}`);
+  if (op?.message && op.phase !== 'Succeeded' && !isPriorOperation(op, priorOperation)) {
+    problems.push(`operation: ${op.message}`);
+  }
   for (const c of application.status?.conditions || []) {
     if (c.message) problems.push(`${c.type || 'condition'}: ${c.message}`);
   }
@@ -30788,6 +30815,12 @@ function describeProblems(application, resources = []) {
  * `healthStatus` are always the application's own; a scoped wait adds `scope`
  * with the aggregate over the selected resources.
  *
+ * `priorOperation` is the `status.operationState` the caller observed before
+ * it triggered anything. A Failed/Error operation aborts the wait only if it is
+ * *not* that one: what had already finished before we acted is history, not the
+ * outcome of this sync/restart. Callers that trigger nothing (`wait`) pass none,
+ * and any finished failed operation is then terminal.
+ *
  * @returns {Promise<{syncStatus: string, healthStatus: string, revision: string, images: string[], opPhase: string, scope?: {syncStatus: string, healthStatus: string, resources: string[]}}>}
  */
 async function waitForApp(client, app, {
@@ -30797,6 +30830,7 @@ async function waitForApp(client, app, {
   forOperation = true,
   failOnRolloutFailure = true,
   resources = [],
+  priorOperation,
   refresh,
   intervalMs = 3000,
   podCheckIntervalMs = POD_CHECK_INTERVAL_MS,
@@ -30825,7 +30859,8 @@ async function waitForApp(client, app, {
     const application = await client.getApp(app, firstPoll && refresh && refresh !== 'false' ? { refresh } : {});
     firstPoll = false;
 
-    const ev = evaluate(application, { forSync, forHealth, forOperation, resources });
+    const ev = evaluate(application, { forSync, forHealth, forOperation, resources, priorOperation });
+    const problems = () => describeProblems(application, { resources, priorOperation });
     const status = {
       syncStatus: ev.syncStatus,
       healthStatus: ev.healthStatus,
@@ -30853,7 +30888,10 @@ async function waitForApp(client, app, {
     const scopeSummary = ev.scope
       ? ` | selected: sync=${ev.scope.syncStatus} health=${ev.scope.healthStatus}`
       : '';
-    const summary = `sync=${ev.syncStatus} health=${ev.healthStatus}${ev.opPhase ? ` operation=${ev.opPhase}` : ''}${scopeSummary}`;
+    // A stale phase is labelled so a `Failed` from before this deploy is not
+    // read as the result of it.
+    const opSummary = ev.opPhase ? ` operation=${ev.opPhase}${ev.operationStale ? ' (prior, ignored)' : ''}` : '';
+    const summary = `sync=${ev.syncStatus} health=${ev.healthStatus}${opSummary}${scopeSummary}`;
     if (summary !== lastSummary) {
       log(summary);
       lastSummary = summary;
@@ -30871,7 +30909,7 @@ async function waitForApp(client, app, {
     // A finished-but-failed operation is a reliable terminal signal, so abort
     // at once.
     if (ev.operationFailed) {
-      const detail = describeProblems(application, resources).join('; ') || ev.operationMessage || ev.opPhase;
+      const detail = problems().join('; ') || ev.operationMessage || ev.opPhase;
       throw new Error(`Operation failed for ${app}: ${detail}`)
     }
 
@@ -30881,7 +30919,7 @@ async function waitForApp(client, app, {
     // so a fresh sync clears the counter.
     degradedPolls = failOnRolloutFailure && ev.healthDegraded ? degradedPolls + 1 : 0;
     if (degradedPolls >= DEGRADED_POLL_THRESHOLD) {
-      const detail = describeProblems(application, resources).join('; ') || ev.operationMessage || ev.opPhase;
+      const detail = problems().join('; ') || ev.opPhase;
       throw new Error(`Rollout Degraded for ${app}: ${detail}`)
     }
 
@@ -30922,15 +30960,15 @@ async function waitForApp(client, app, {
         const tripped = [...next.entries()].find(([, v]) => v.count >= (POD_FAIL_THRESHOLD[v.cls] || 3));
         if (tripped) {
           const [podName, v] = tripped;
-          const detail = describeProblems(application, resources).join('; ');
+          const detail = problems().join('; ');
           throw new Error(`Pod ${podName} for ${app} is not starting: ${v.reason}${detail ? ` - ${detail}` : ''}.`)
         }
       }
     }
 
     if (Date.now() >= deadline) {
-      const problems = describeProblems(application, resources);
-      const extra = problems.length ? ` - ${problems.join('; ')}` : '';
+      const detail = problems();
+      const extra = detail.length ? ` - ${detail.join('; ')}` : '';
       throw new Error(`Timed out after ${timeoutSeconds}s waiting for ${app} (${ev.reasons.join(', ')})${extra}.`)
     }
 
@@ -31137,6 +31175,10 @@ function readSyncOptions() {
 
 async function run$6(client, app) {
   const body = buildSyncBody(readSyncOptions());
+  // Snapshot the operation ArgoCD reports before triggering ours, so the wait
+  // can tell a fresh failure from history (waitForApp's priorOperation). A
+  // dry run produces nothing to wait for, so it needs no snapshot.
+  const priorOperation = body.dryRun ? undefined : (await client.getApp(app)).status?.operationState;
   info(`Syncing ${app}...`);
   await client.sync(app, body);
 
@@ -31159,6 +31201,7 @@ async function run$6(client, app) {
     forOperation: parseBool(getInput('wait-for-operation'), true),
     failOnRolloutFailure: parseBool(getInput('fail-on-rollout-failure'), true),
     resources: body.resources || [],
+    priorOperation,
     refresh: 'normal'
   });
   setOutput('sync-status', status.syncStatus);
@@ -31346,6 +31389,13 @@ async function deployOne(client, app, settings) {
   //    (`resources`) and a restart only touch some resources, so only those are
   //    waited on - an unrelated resource that is legitimately OutOfSync (an HPA,
   //    say) must not turn a successful restart into a sync-wait timeout.
+  //
+  //    The operation ArgoCD reports right now is snapshotted *before* we act. A
+  //    restart is a resource action, not an operation, so afterwards the app
+  //    still shows the previous sync's outcome - a failed one must read as
+  //    history, not as this deploy failing. After a sync, anything newer than
+  //    the snapshot is ours.
+  const priorOperation = (await client.getApp(app)).status?.operationState;
   let waitOn = [];
   if (diff.hasDiff) {
     log(`Syncing ${app}...`);
@@ -31371,6 +31421,7 @@ async function deployOne(client, app, settings) {
     forOperation: settings.forOperation,
     failOnRolloutFailure: settings.failOnRolloutFailure,
     resources: waitOn,
+    priorOperation,
     refresh: result.action !== 'none' ? settings.refresh : undefined,
     log
   });
@@ -31706,12 +31757,16 @@ async function run$3(client, app) {
     return
   }
 
+  // The application was read before the rollback was triggered, so its
+  // operation state is the pre-action snapshot: only an operation newer than
+  // it - the rollback itself - may fail this wait.
   const status = await waitForApp(client, app, {
     timeoutSeconds: parseNumber(getInput('timeout'), 600),
     forSync: parseBool(getInput('wait-for-sync'), true),
     forHealth: parseBool(getInput('wait-for-health'), true),
     forOperation: parseBool(getInput('wait-for-operation'), true),
     failOnRolloutFailure: parseBool(getInput('fail-on-rollout-failure'), true),
+    priorOperation: application.status?.operationState,
     refresh: 'normal'
   });
   setOutput('sync-status', status.syncStatus);

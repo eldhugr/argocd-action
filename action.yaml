@@ -133,7 +133,7 @@ inputs:
     required: false
     default: 'true'
   wait-for-operation:
-    description: 'Wait for any in-flight sync operation to finish (command: wait, deploy)'
+    description: 'Wait for any in-flight sync operation to finish, and fail fast if the operation ends in Failed/Error. For `deploy`, `sync` and `rollback` only an operation newer than the one observed before they acted counts: a restart is a resource action, not an operation, so the previous sync outcome ArgoCD keeps reporting afterwards is ignored as history. A standalone `wait` triggers nothing and treats any finished failed operation as terminal (command: wait, deploy, sync, rollback)'
     required: false
     default: 'true'
   fail-on-rollout-failure:

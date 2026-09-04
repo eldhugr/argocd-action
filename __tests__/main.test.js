@@ -38,6 +38,13 @@ const helmApp = (name) => ({
     }
   },
   status: {
+    // The last operation, as ArgoCD keeps reporting it between syncs.
+    operationState: {
+      phase: 'Succeeded',
+      message: 'successfully synced (all tasks run)',
+      startedAt: '2026-09-01T10:00:00Z',
+      finishedAt: '2026-09-01T10:00:05Z'
+    },
     sync: { status: 'Synced', revision: 'abc123' },
     health: { status: 'Healthy' },
     summary: { images: ['registry/comments:abc123'] },
@@ -422,6 +429,33 @@ describe('deploy (single app)', () => {
     expect(log).toContain('Waiting on 1 selected resource(s) only: Deployment/comments/comments')
   })
 
+  it('does not abort the post-restart wait on the previous sync having failed', async () => {
+    // A restart is not an operation: the app keeps reporting the old failed
+    // sync. That is history, not this deploy's result.
+    appResponse = (name) => {
+      const a = driftedApp(name)
+      a.status.operationState = {
+        phase: 'Failed',
+        message: 'old: one or more synchronization tasks failed',
+        startedAt: '2026-09-01T09:00:00Z',
+        finishedAt: '2026-09-01T09:00:07Z'
+      }
+      return a
+    }
+    managedResponse = sameItems()
+    setInputs(baseInputs({ command: 'deploy', refresh: 'false', timeout: '30', restart: 'Deployment' }))
+
+    await run()
+
+    expect(core.setFailed).not.toHaveBeenCalled()
+    expect(interactions.restarts).toHaveLength(1)
+    expect(core.setOutput).toHaveBeenCalledWith('outcome', 'success')
+    const log = core.info.mock.calls.map((c) => c[0]).join('\n')
+    expect(log).toContain('operation=Failed (prior, ignored)')
+    const summary = core.summary.addRaw.mock.calls.map((c) => c[0]).join('\n')
+    expect(summary).not.toContain('one or more synchronization tasks failed')
+  })
+
   it('waits on the whole application after a full sync', async () => {
     appResponse = driftedApp
     managedResponse = diffItems()
@@ -552,19 +586,26 @@ describe('deploy (multiple apps)', () => {
 })
 
 describe('deploy (failure handling)', () => {
-  // Make one specific app report a failed operation so its wait throws. Its
-  // resources fail too, so the scoped post-restart wait sees the failure as well.
+  // Make one specific app fail the way a sync failing during the deploy looks:
+  // the first read (the pre-action snapshot) still shows the old successful
+  // operation; every later read shows a *new* operation that has failed, with
+  // the app and its resources OutOfSync/Degraded. The wait must abort on it.
   const withFailingApp = (badName) => {
+    let reads = 0
     appResponse = (name) => {
       const a = helmApp(name)
-      if (name === badName) {
-        a.status.sync.status = 'OutOfSync'
-        a.status.health.status = 'Degraded'
-        a.status.operationState = { phase: 'Failed', message: 'boom: sync failed' }
-        for (const r of a.status.resources) {
-          r.status = 'OutOfSync'
-          r.health = { status: 'Degraded' }
-        }
+      if (name !== badName || reads++ === 0) return a
+      a.status.sync.status = 'OutOfSync'
+      a.status.health.status = 'Degraded'
+      a.status.operationState = {
+        phase: 'Failed',
+        message: 'boom: sync failed',
+        startedAt: '2026-09-04T12:00:00Z',
+        finishedAt: '2026-09-04T12:00:03Z'
+      }
+      for (const r of a.status.resources) {
+        r.status = 'OutOfSync'
+        r.health = { status: 'Degraded' }
       }
       return a
     }
@@ -809,6 +850,28 @@ describe('sync', () => {
     ])
   })
 
+  it('fails fast when the sync it triggered fails', async () => {
+    let reads = 0
+    appResponse = (name) => {
+      const a = helmApp(name)
+      if (reads++ === 0) return a // the pre-sync snapshot: old successful op
+      a.status.sync.status = 'OutOfSync'
+      a.status.operationState = {
+        phase: 'Failed',
+        message: 'boom: sync failed',
+        startedAt: '2026-09-04T12:00:00Z',
+        finishedAt: '2026-09-04T12:00:03Z'
+      }
+      return a
+    }
+    setInputs(baseInputs({ command: 'sync', timeout: '30' }))
+
+    await run()
+
+    expect(interactions.syncs).toHaveLength(1)
+    expect(core.setFailed).toHaveBeenCalledWith(expect.stringMatching(/Operation failed .*boom: sync failed/))
+  })
+
   it('scopes the wait after a selective sync to the same resources', async () => {
     appResponse = driftedApp
     setInputs(
@@ -852,6 +915,37 @@ describe('rollback', () => {
     expect(interactions.rollbacks).toHaveLength(1)
     expect(interactions.rollbacks[0].body).toMatchObject({ id: 1 })
     expect(core.setOutput).toHaveBeenCalledWith('sync-status', 'Synced')
+  })
+
+  it('fails fast when the rollback it triggered fails, ignoring the older failed sync', async () => {
+    let reads = 0
+    appResponse = (name) => {
+      const a = helmApp(name)
+      // Before the rollback: the last sync had failed. That is history.
+      a.status.operationState = {
+        phase: 'Failed',
+        message: 'old: sync failed',
+        startedAt: '2026-09-01T09:00:00Z',
+        finishedAt: '2026-09-01T09:00:07Z'
+      }
+      if (reads++ === 0) return a
+      // After: the rollback operation itself failed.
+      a.status.sync.status = 'OutOfSync'
+      a.status.operationState = {
+        phase: 'Failed',
+        message: 'boom: rollback failed',
+        startedAt: '2026-09-04T12:00:00Z',
+        finishedAt: '2026-09-04T12:00:03Z'
+      }
+      return a
+    }
+    setInputs(baseInputs({ command: 'rollback', timeout: '30' }))
+
+    await run()
+
+    expect(interactions.rollbacks).toHaveLength(1)
+    expect(core.setFailed).toHaveBeenCalledWith(expect.stringMatching(/Operation failed .*boom: rollback failed/))
+    expect(core.setFailed).not.toHaveBeenCalledWith(expect.stringMatching(/old: sync failed/))
   })
 
   it('rolls back to an explicit history id', async () => {

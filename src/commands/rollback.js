@@ -63,12 +63,16 @@ export async function run(client, app) {
     return
   }
 
+  // The application was read before the rollback was triggered, so its
+  // operation state is the pre-action snapshot: only an operation newer than
+  // it - the rollback itself - may fail this wait.
   const status = await waitForApp(client, app, {
     timeoutSeconds: parseNumber(core.getInput('timeout'), 600),
     forSync: parseBool(core.getInput('wait-for-sync'), true),
     forHealth: parseBool(core.getInput('wait-for-health'), true),
     forOperation: parseBool(core.getInput('wait-for-operation'), true),
     failOnRolloutFailure: parseBool(core.getInput('fail-on-rollout-failure'), true),
+    priorOperation: application.status?.operationState,
     refresh: 'normal'
   })
   core.setOutput('sync-status', status.syncStatus)

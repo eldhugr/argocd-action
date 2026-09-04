@@ -170,6 +170,13 @@ async function deployOne(client, app, settings) {
   //    (`resources`) and a restart only touch some resources, so only those are
   //    waited on - an unrelated resource that is legitimately OutOfSync (an HPA,
   //    say) must not turn a successful restart into a sync-wait timeout.
+  //
+  //    The operation ArgoCD reports right now is snapshotted *before* we act. A
+  //    restart is a resource action, not an operation, so afterwards the app
+  //    still shows the previous sync's outcome - a failed one must read as
+  //    history, not as this deploy failing. After a sync, anything newer than
+  //    the snapshot is ours.
+  const priorOperation = (await client.getApp(app)).status?.operationState
   let waitOn = []
   if (diff.hasDiff) {
     log(`Syncing ${app}...`)
@@ -195,6 +202,7 @@ async function deployOne(client, app, settings) {
     forOperation: settings.forOperation,
     failOnRolloutFailure: settings.failOnRolloutFailure,
     resources: waitOn,
+    priorOperation,
     refresh: result.action !== 'none' ? settings.refresh : undefined,
     log
   })

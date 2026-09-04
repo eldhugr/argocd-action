@@ -131,6 +131,16 @@ scoping applies to the pod fail-fast - a crash-looping Pod of an unrelated
 workload is not this deploy's problem - and to the `Degraded` fail-fast. A full
 sync (a rendered diff without `resources`) still waits on the whole application.
 
+A restart is a resource action, not an ArgoCD *operation*, so after it the app
+keeps reporting the outcome of its **previous sync**. `deploy` snapshots that
+operation before it acts and treats it as history: an earlier sync that failed
+does not abort the post-restart wait (the log shows it as `operation=Failed
+(prior, ignored)`), and its message is not quoted as the reason for a later
+timeout. Only an operation newer than the snapshot - the sync `deploy` itself
+triggers, or one that starts meanwhile - can fail the wait fast. `sync` and
+`rollback` do the same; a standalone `wait` triggers nothing, so it still treats
+any finished failed operation as terminal.
+
 > Please note that a rollout restart patches the live workload (a
 > `kubectl.kubernetes.io/restartedAt` annotation), which ArgoCD reports as
 > `OutOfSync` unless that field is covered by `ignoreDifferences`. With the
@@ -197,7 +207,8 @@ connections to the ArgoCD gateway; the rest wait their turn. Set `parallel:
   success the details column shows the container image transition (`old -> new`,
   shortened to `basename:tag`) when an image changed, otherwise the running
   image(s) (first + `(+N)`); on failure it holds the reason, taken from the app's
-  operation message, conditions, and any non-Healthy resources.
+  operation message (only when that operation failed, and is not the one from
+  before the deploy acted), conditions, and any non-Healthy resources.
 - **Outputs** for downstream steps:
   - `results` - JSON array of `{ app, status, diff, action, syncStatus, healthStatus, revision, images }`, or `{ app, status, error }` for failures. `status` is one of `updated` | `restarted` | `unchanged` | `missing` | `forbidden` | `failed`.
   - `summary` - JSON object grouping application names by status: `{ updated, restarted, unchanged, missing, forbidden, failed }`. Lets a downstream step render "updated / not found / forbidden / failed" without reparsing `results`; the apps that did not deploy are the union of its `missing`, `forbidden` and `failed` buckets.
@@ -604,7 +615,7 @@ source type; they target the same selected source for multi-source apps.
 | `fail-on-diff`                                             | `true` \| `false`             | `false`  | (`diff`) fail the step when a diff is found                                                                |
 | `unified-diff`                                             | `true` \| `false`             | `false`  | (`diff`, `deploy`) show field-level `+`/`-` diff values (in the `diff` summary and both commands' job log) |
 | `timeout`                                                  | seconds (integer)             | `600`    | Max time to wait for Synced/Healthy                                                                        |
-| `wait-for-sync` / `wait-for-health` / `wait-for-operation` | `true` \| `false`             | `true`   | Conditions to wait on                                                                                      |
+| `wait-for-sync` / `wait-for-health` / `wait-for-operation` | `true` \| `false`             | `true`   | Conditions to wait on; `wait-for-operation` also fails fast on a failed operation newer than the one seen before acting |
 | `fail-on-rollout-failure`                                  | `true` \| `false`             | `true`   | (`wait`, `deploy`, `sync`, `rollback`) fail fast when a rollout cannot recover (`Degraded` app, or a Pod stuck in `ImagePullBackOff`/`CrashLoopBackOff`/…) instead of waiting out the timeout; requires `wait-for-health` |
 
 ### Rollback - `rollback`
