@@ -1,5 +1,19 @@
+# Dependencies
 node_modules/
+
+# Jest coverage output (npm run coverage)
 coverage/
-*.log
-.DS_Store
+
+# Local environment (ARGOCD_* variables and tokens for running outside GitHub)
 .env
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+
+# Claude Code
+.claude/
+
+# dist/ is committed on purpose: action.yaml runs dist/index.js and
+# check-dist.yaml verifies it matches src/. Do not ignore it.
