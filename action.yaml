@@ -141,11 +141,11 @@ inputs:
     required: false
     default: 'true'
   degraded-grace:
-    description: 'Seconds the application (or, for a scoped wait, the selected resources) must stay continuously Degraded before `fail-on-rollout-failure` aborts. A healthy rollout can go Degraded on its own for a while - an HPA reports "did not receive metrics for targeted pods" until metrics-server has scraped the new pods - so the grace has to outlast that. A rollout Kubernetes has really given up on stays Degraded, so this only delays that abort (command: wait, deploy, sync, rollback)'
+    description: 'Seconds the application (or, for a scoped wait, the selected resources) must stay continuously Degraded before `fail-on-rollout-failure` aborts. `0` restores the old behaviour of aborting on the second consecutive Degraded poll. A healthy rollout can go Degraded on its own for a while - an HPA reports "did not receive metrics for targeted pods" until metrics-server has scraped the new pods - so the grace has to outlast that. A rollout Kubernetes has really given up on stays Degraded, so this only delays that abort (command: wait, deploy, sync, rollback)'
     required: false
     default: '90'
   ignore-degraded-kinds:
-    description: 'Resource kinds, one per line or comma-separated, whose Degraded health never counts as a failed rollout (e.g. HorizontalPodAutoscaler). Only disables the `fail-on-rollout-failure` abort for them; with `wait-for-health` they still have to become Healthy before the wait finishes, up to `timeout` (command: wait, deploy, sync, rollback)'
+    description: 'Resource kinds, one per line or comma-separated, whose Degraded health never counts as a failed rollout (e.g. HorizontalPodAutoscaler). Matched exactly and case-sensitively against the resource kind, so use UpperCamelCase with no API group; anything else is warned about. Only disables the `fail-on-rollout-failure` abort for them; with `wait-for-health` they still have to become Healthy before the wait finishes, up to `timeout` (command: wait, deploy, sync, rollback)'
     required: false
 
   # --- deploy ---

@@ -1,4 +1,8 @@
 import * as core from '@actions/core'
+import { isSecretName } from './util.js'
+
+// Re-exported: it lives in util.js so the pure diff module can use it too.
+export { isSecretName }
 
 /**
  * Shared helpers for the per-command GitHub step-summary blocks. Every command
@@ -93,25 +97,6 @@ export function statusCell(appStatus, scopeStatus) {
 /** Placeholder shown in place of a masked secret value. */
 export const MASK = '***'
 
-/**
- * Heuristic: does this parameter name look like it holds a secret? Matches common
- * substrings (password, token, secret, credential, ...) and any name ending in
- * "key" (`tls.key`, `apiKey`, ...). Separators and case are ignored, so `api-key`,
- * `api_key` and `apiKey` all match. Errs toward masking; used to redact values in
- * step summaries and logs.
- *
- * The ambiguous token "auth" is judged on the leaf segment only: a Helm parameter
- * path like `auth-web.release.commitSHA` carries the app/chart name (`auth-web`,
- * `oauth-proxy`, ...) in its ancestor segments, and matching "auth" there would
- * mask the commit SHA / ref everywhere in the job. As a leaf it still catches
- * `basicAuth`, `oauth`, etc.
- */
-export function isSecretName(name) {
-  const n = String(name || '').toLowerCase().replace(/[-_.]/g, '')
-  if (/pass|pwd|secret|token|credential|signature|apikey|accesskey|privatekey/.test(n) || /key$/.test(n)) return true
-  const leaf = String(name || '').toLowerCase().split('.').pop().replace(/[-_]/g, '')
-  return /auth/.test(leaf)
-}
 
 /** The first revision, shortened to a 7-char sha when it looks like one. */
 export function shortRevision(revision) {
@@ -137,18 +122,35 @@ export function table(headers, rows) {
 }
 
 /**
+ * Budget for one summary block. GitHub caps the whole step-summary file at
+ * 1MiB and rejects the write once it is exceeded - losing the *entire* summary,
+ * not just the overflow. `unified-diff` on a large application can get there on
+ * its own, so a block is truncated to fit rather than risking the lot.
+ */
+export const MAX_SUMMARY_BYTES = 800 * 1024
+
+/**
  * Append a self-contained summary block to the GitHub step summary, followed by
  * a horizontal rule so several action steps in one job stay visually separated.
- * Best-effort: never throws (the step summary is unavailable when run locally).
+ * Best-effort: never throws (the step summary is unavailable when run locally),
+ * but a failure is reported at debug level rather than vanishing - a summary
+ * that silently never appeared is otherwise indistinguishable from one that was
+ * never written.
  *
  * @param {string} title  section heading, e.g. "ArgoCD Deploy"
  * @param {string[]} lines body lines (headline, tables, notes)
  */
 export async function writeSummary(title, lines) {
   try {
-    core.summary.addRaw(`### ${title}\n\n${lines.join('\n')}\n`, true).addSeparator()
+    let body = lines.join('\n')
+    if (Buffer.byteLength(body, 'utf8') > MAX_SUMMARY_BYTES) {
+      body = `${Buffer.from(body, 'utf8').subarray(0, MAX_SUMMARY_BYTES).toString('utf8')}\n\n_Summary truncated._`
+      core.warning(`${title} summary exceeded ${Math.round(MAX_SUMMARY_BYTES / 1024)}KB and was truncated.`)
+    }
+    core.summary.addRaw(`### ${title}\n\n${body}\n`, true).addSeparator()
     await core.summary.write()
-  } catch {
-    // Step summary is best-effort (e.g. unavailable when run locally).
+  } catch (err) {
+    // Still best-effort, but say so: this is where a missing summary is lost.
+    core.debug(`Step summary unavailable (${err instanceof Error ? err.message : err}).`)
   }
 }

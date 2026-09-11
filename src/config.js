@@ -22,10 +22,25 @@ function parseBool(value, fallback = false) {
  * Parse a positive number from an input, falling back when the value is empty
  * or not a finite positive number. Guards against `Number('10m') === NaN`
  * silently producing a `NaN` deadline that never fires.
+ *
+ * A non-empty value that does not parse is warned about rather than swallowed:
+ * `timeout: '10m'` and `degraded-grace: '90s'` are easy to write and, left
+ * silent, look exactly like the default having been chosen deliberately.
+ *
+ * `allowZero` admits 0 for inputs where "off"/"immediately" is a real setting
+ * (`degraded-grace`) rather than a mistake to be corrected to the default.
  */
-function parseNumber(value, fallback) {
-  const n = Number(String(value ?? '').trim())
-  return Number.isFinite(n) && n > 0 ? n : fallback
+function parseNumber(value, fallback, { allowZero = false, name = '' } = {}) {
+  const raw = String(value ?? '').trim()
+  const n = Number(raw)
+  if (Number.isFinite(n) && (n > 0 || (allowZero && n === 0))) return n
+  if (raw) {
+    core.warning(
+      `Ignoring ${name ? `\`${name}\`` : 'input'} value "${raw}" - expected a ` +
+        `${allowZero ? 'non-negative' : 'positive'} number of seconds; using ${fallback} instead.`
+    )
+  }
+  return fallback
 }
 
 /**

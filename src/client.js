@@ -21,9 +21,19 @@ const RETRY_CAP_MS = 5000
 /**
  * Gateway/overload statuses that mean the request almost certainly never reached
  * (or was rejected before) the ArgoCD backend, so they are safe to retry for any
- * method. 500 is ambiguous and only retried for idempotent methods.
+ * method: 429 is refused up front, and 502/503 are a proxy with no healthy
+ * upstream to hand it to.
  */
-const ALWAYS_RETRY_STATUS = new Set([429, 502, 503, 504])
+const ALWAYS_RETRY_STATUS = new Set([429, 502, 503])
+
+/**
+ * Ambiguous statuses: the backend may well have received the request and acted
+ * on it, so they are retried for idempotent methods only. A 504 in particular
+ * means the upstream *did* take the request and was merely slow to answer -
+ * retrying `POST /sync` on one can trigger a second sync operation. A 500 is
+ * the same bet from the other direction: the handler ran and then failed.
+ */
+const IDEMPOTENT_RETRY_STATUS = new Set([500, 504])
 
 /** GET/PUT/DELETE are idempotent - safe to retry on a transport error too. */
 function isIdempotent(method) {
@@ -50,7 +60,7 @@ export class ArgoApiError extends Error {
 
 function isRetryableStatus(status, idempotent) {
   if (ALWAYS_RETRY_STATUS.has(status)) return true
-  return idempotent && status === 500
+  return idempotent && IDEMPOTENT_RETRY_STATUS.has(status)
 }
 
 /** Exponential backoff with mild jitter, capped at RETRY_CAP_MS. */
@@ -204,6 +214,11 @@ export class ArgoClient {
     if (!data.access_token) {
       throw new Error('OIDC token exchange succeeded but no access_token was returned.')
     }
+    // Minted here, so GitHub has no way to know it is a credential: register it
+    // before it can reach a log line or an error message. The subject ID token
+    // is one too, and is equally unknown to the runner's masking.
+    core.setSecret(idToken)
+    core.setSecret(data.access_token)
     return new ArgoClient({ baseUrl, token: data.access_token, insecure, appNamespace })
   }
 
@@ -227,6 +242,8 @@ export class ArgoClient {
     if (!data.token) {
       throw new Error('Login succeeded but no token was returned.')
     }
+    // A fresh session token the runner cannot know to mask - see loginOidc.
+    core.setSecret(data.token)
     return new ArgoClient({ baseUrl, token: data.token, insecure, appNamespace })
   }
 

@@ -39,6 +39,34 @@ export function isPriorOperation(op, prior) {
 }
 
 /**
+ * Is this a `Degraded` resource whose kind the caller has excluded? The single
+ * spelling of that question: the fail-fast decision (degradedBeyondIgnored) and
+ * the message that explains it (describeProblems) must not be able to disagree
+ * about which resources the ignore list covers.
+ */
+function isIgnoredDegraded(resource, ignoreKinds) {
+  return resource.health?.status === 'Degraded' && ignoreKinds.includes(resource.kind)
+}
+
+/**
+ * Is the `Degraded` roll-up attributable to a resource the caller has *not*
+ * excluded by kind? A `HorizontalPodAutoscaler` that cannot read metrics for
+ * pods nothing has scraped yet drags the whole app to `Degraded` on every
+ * rollout, and says nothing about whether the rollout worked.
+ *
+ * The fallback is a property of the data, not of the list: when no entry is
+ * Degraded - `status.resources` empty, absent, or a roll-up ArgoCD derived some
+ * other way - there is nothing to attribute the health to, so the roll-up alone
+ * decides, exactly as it did before the list existed. Only when we *can* see
+ * which resources are Degraded do we require one of them to be of a kind that
+ * counts.
+ */
+export function degradedBeyondIgnored(resources, ignoreKinds) {
+  const degraded = resources.filter((r) => r.health?.status === 'Degraded')
+  return degraded.length === 0 || degraded.some((r) => !isIgnoredDegraded(r, ignoreKinds))
+}
+
+/**
  * Evaluate whether the application currently satisfies the wait conditions.
  *
  * `priorOperation` is the operation state observed before the caller acted;
@@ -106,21 +134,15 @@ function evaluate(app, { forSync, forHealth, forOperation, resources = [], ignor
   // rest of the timeout. Guarded on no in-flight operation, since a queued or
   // running sync may still flip the app back to Progressing. Scoped: only a
   // Degraded resource *in scope* counts.
-  //
-  // `ignoreDegradedKinds` narrows it further, by kind: a `HorizontalPodAutoscaler`
-  // that cannot read metrics for pods that have not been scraped yet drags the
-  // whole app to `Degraded` on every rollout, and says nothing about whether the
-  // rollout worked. When the list is set, the roll-up must still be `Degraded`
-  // *and* a resource of some other kind must be the one that is - so a
-  // `status.resources` we cannot see (empty or absent) never fails fast.
-  const degradedResources = (scoped ? selected : status.resources || []).filter(
-    (r) => r.health?.status === 'Degraded' && !ignoreDegradedKinds.includes(r.kind)
-  )
+  // `ignoreDegradedKinds` narrows it further (see degradedBeyondIgnored). With
+  // no list that predicate is true whenever the roll-up is, so short-circuiting
+  // it keeps the default path from scanning `status.resources` at all.
   const healthDegraded =
     forHealth &&
     effectiveHealth === 'Degraded' &&
     !operationPending &&
-    (ignoreDegradedKinds.length === 0 || degradedResources.length > 0)
+    (ignoreDegradedKinds.length === 0 ||
+      degradedBeyondIgnored(scoped ? selected : status.resources || [], ignoreDegradedKinds))
 
   return {
     syncStatus,
@@ -175,6 +197,12 @@ export const POD_FAIL_THRESHOLD = { image: 2, config: 2, crash: 3 }
  * A rollout Kubernetes has genuinely given up on stays Degraded indefinitely,
  * so the grace only delays that abort - still an order of magnitude below the
  * default 600s timeout.
+ *
+ * 90s is twice the worst observed blip, which is the whole derivation: long
+ * enough that a transient cannot reach it, short enough to stay a fail-*fast*.
+ * Note it has to fit inside `timeoutSeconds` to have any effect at all - with a
+ * `timeout` below the grace the deadline always wins and the abort never fires,
+ * which is a degradation to the old wait-it-out behaviour, not a failure.
  */
 export const DEGRADED_GRACE_MS = 90000
 
@@ -272,8 +300,15 @@ export function findPodFailures(tree, resources = []) {
  * rather than just the state. The operation message is left out when it is not
  * a problem: a successful operation's ("successfully synced ..."), or that of
  * the operation that had already finished before the caller acted.
+ *
+ * `ignoreDegradedKinds` drops the resources the caller has declared are not a
+ * rollout failure. Passed only by the `Degraded` fail-fast, so its message
+ * names what actually justified the abort rather than the very noise the list
+ * exists to silence - and so that noise cannot crowd the real cause out of the
+ * five-problem cap. A *timeout* still reports them: there, an ignored resource
+ * that never went Healthy genuinely is what the wait was stuck on.
  */
-function describeProblems(application, { resources = [], priorOperation } = {}) {
+function describeProblems(application, { resources = [], ignoreDegradedKinds = [], priorOperation } = {}) {
   const problems = []
   const op = application.status?.operationState
   if (op?.message && op.phase !== 'Succeeded' && !isPriorOperation(op, priorOperation)) {
@@ -286,6 +321,7 @@ function describeProblems(application, { resources = [], priorOperation } = {}) 
     // Scoped: an unrelated resource's health is not this wait's problem.
     if (resources.length > 0 && !matchesResource(r, resources)) continue
     const h = r.health
+    if (isIgnoredDegraded(r, ignoreDegradedKinds)) continue
     if (h?.status && h.status !== 'Healthy') {
       problems.push(`${r.kind}/${r.name} ${h.status}${h.message ? `: ${h.message}` : ''}`)
     }
@@ -351,6 +387,17 @@ export async function waitForApp(client, app, {
   // When the current unbroken `Degraded` streak started, for the grace below.
   // Reset to null whenever the app is seen in any other state.
   let degradedSince = null
+  const graceSeconds = Math.round(degradedGraceMs / 1000)
+  // A grace the deadline always beats makes `fail-on-rollout-failure` dead
+  // config: the wait ends in a plain timeout and the abort never fires. Not an
+  // error (the wait still fails, just later and less precisely), but silent
+  // until you wonder why the fail-fast you enabled never did anything.
+  if (failOnRolloutFailure && forHealth && degradedGraceMs > 0 && degradedGraceMs >= timeoutSeconds * 1000) {
+    core.warning(
+      `degraded-grace (${graceSeconds}s) is not shorter than timeout (${timeoutSeconds}s), so the Degraded ` +
+        `fail-fast for ${app} can never fire - it will time out instead. Lower degraded-grace or raise timeout.`
+    )
+  }
   // Timestamp of the last resource-tree fetch, to throttle it below the poll
   // interval. Seeded to now so the first fetch waits one podCheckIntervalMs.
   let lastPodCheck = Date.now()
@@ -360,7 +407,7 @@ export async function waitForApp(client, app, {
     firstPoll = false
 
     const ev = evaluate(application, { forSync, forHealth, forOperation, resources, ignoreDegradedKinds, priorOperation })
-    const problems = () => describeProblems(application, { resources, priorOperation })
+    const problems = (extra) => describeProblems(application, { resources, priorOperation, ...extra })
     const status = {
       syncStatus: ev.syncStatus,
       healthStatus: ev.healthStatus,
@@ -409,7 +456,7 @@ export async function waitForApp(client, app, {
     // A finished-but-failed operation is a reliable terminal signal, so abort
     // at once.
     if (ev.operationFailed) {
-      const detail = problems().join('; ') || ev.operationMessage || ev.opPhase
+      const detail = problems({ ignoreDegradedKinds }).join('; ') || ev.operationMessage || ev.opPhase
       throw new Error(`Operation failed for ${app}: ${detail}`)
     }
 
@@ -418,17 +465,17 @@ export async function waitForApp(client, app, {
     // blip a *healthy* rollout produces on its own (see DEGRADED_GRACE_MS).
     // ev.healthDegraded already resets to false while an operation is pending,
     // so a fresh sync restarts the clock.
-    if (failOnRolloutFailure && ev.healthDegraded) {
-      if (degradedSince === null) {
-        degradedSince = Date.now()
-        log(`Degraded; allowing ${Math.round(degradedGraceMs / 1000)}s for it to recover before failing the rollout.`)
-      } else if (Date.now() - degradedSince >= degradedGraceMs) {
-        const detail = problems().join('; ') || ev.opPhase
-        const held = Math.round((Date.now() - degradedSince) / 1000)
-        throw new Error(`Rollout Degraded for ${app} (${held}s without recovering): ${detail}`)
-      }
-    } else {
+    const degradedFor = degradedSince === null ? 0 : Date.now() - degradedSince
+    if (!failOnRolloutFailure || !ev.healthDegraded) {
       degradedSince = null
+    } else if (degradedSince === null) {
+      // First poll of a streak has no elapsed time yet, so it can never abort -
+      // which is what makes the grace a genuine "twice seen" debounce even at 0.
+      degradedSince = Date.now()
+      log(`Degraded; allowing ${graceSeconds}s for it to recover before failing the rollout.`)
+    } else if (degradedFor >= degradedGraceMs) {
+      const detail = problems({ ignoreDegradedKinds }).join('; ') || ev.opPhase
+      throw new Error(`Rollout Degraded for ${app} (${Math.round(degradedFor / 1000)}s without recovering): ${detail}`)
     }
 
     // Fail fast on a Pod that cannot start (bad image, missing config, crash
@@ -468,7 +515,7 @@ export async function waitForApp(client, app, {
         const tripped = [...next.entries()].find(([, v]) => v.count >= (POD_FAIL_THRESHOLD[v.cls] || 3))
         if (tripped) {
           const [podName, v] = tripped
-          const detail = problems().join('; ')
+          const detail = problems({ ignoreDegradedKinds }).join('; ')
           throw new Error(`Pod ${podName} for ${app} is not starting: ${v.reason}${detail ? ` - ${detail}` : ''}.`)
         }
       }
@@ -485,13 +532,43 @@ export async function waitForApp(client, app, {
 }
 
 /**
- * The two fail-fast tuning inputs shared by every command that waits, read once
- * so `wait`, `sync`, `deploy` and `rollback` cannot drift apart on them.
+ * A Kubernetes Kind is UpperCamelCase with no separators. `ignore-degraded-kinds`
+ * is matched exactly and case-sensitively against `status.resources[].kind`, so
+ * anything else silently never matches - and the symptom is the deploy failing
+ * 90s later on the very resource the user meant to exclude. Warn rather than
+ * throw (this list may name a CRD we cannot know), mirroring the treatment of
+ * the other free-form input in warnUnknownSyncOptions.
+ *
+ * @returns {string[]} `kinds` unchanged, so it can wrap the parse in place.
+ */
+export function warnMalformedKinds(kinds) {
+  for (const kind of kinds) {
+    if (!/^[A-Z][A-Za-z0-9]*$/.test(kind)) {
+      core.warning(
+        `"${kind}" does not look like a Kubernetes Kind and will never match - ` +
+          'use exact UpperCamelCase with no group or separators (e.g. HorizontalPodAutoscaler).'
+      )
+    }
+  }
+  return kinds
+}
+
+/**
+ * The rollout fail-fast inputs - the switch and the two knobs that tune it -
+ * read in one place so `wait`, `sync`, `deploy` and `rollback` cannot drift
+ * apart on them.
  */
 export function readRolloutFailureOptions() {
   return {
-    ignoreDegradedKinds: parseList(core.getInput('ignore-degraded-kinds')),
-    degradedGraceMs: parseNumber(core.getInput('degraded-grace'), DEGRADED_GRACE_MS / 1000) * 1000
+    failOnRolloutFailure: parseBool(core.getInput('fail-on-rollout-failure'), true),
+    ignoreDegradedKinds: warnMalformedKinds(parseList(core.getInput('ignore-degraded-kinds'))),
+    // allowZero: 0 is a real choice here - it restores the old "abort on the
+    // second consecutive Degraded poll" behaviour - not a typo to correct.
+    degradedGraceMs:
+      parseNumber(core.getInput('degraded-grace'), DEGRADED_GRACE_MS / 1000, {
+        allowZero: true,
+        name: 'degraded-grace'
+      }) * 1000
   }
 }
 
@@ -504,7 +581,6 @@ export async function run(client, app) {
       forSync: parseBool(core.getInput('wait-for-sync'), true),
       forHealth: parseBool(core.getInput('wait-for-health'), true),
       forOperation: parseBool(core.getInput('wait-for-operation'), true),
-      failOnRolloutFailure: parseBool(core.getInput('fail-on-rollout-failure'), true),
       ...readRolloutFailureOptions(),
       resources: parseResources(core.getInput('resources')),
       refresh: core.getInput('refresh'),

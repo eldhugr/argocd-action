@@ -151,14 +151,17 @@ ArgoCD's health check calls that HPA `Degraded`, the app-level roll-up takes the
 worst resource, and the whole application reads `Degraded` for 15-45s with the
 Deployment itself at full readiness. Two knobs keep that from failing a deploy:
 
-- **`degraded-grace`** (seconds, default `90`) - how long the app must stay
+- **`degraded-grace`** (seconds, default `90`, `0` to abort on the second
+  consecutive Degraded poll) - how long the app must stay
   *continuously* `Degraded` before the abort fires. The clock restarts whenever
   the app is seen in any other state, and a newly queued or running sync clears
   it too. A rollout that has genuinely failed stays `Degraded`, so this only
   delays that abort - still far short of the 600s default timeout.
 - **`ignore-degraded-kinds`** (kinds, one per line or comma-separated) - kinds
   whose `Degraded` health never counts as a failed rollout at all, e.g.
-  `HorizontalPodAutoscaler`. This disables only the *fail-fast* for them: with
+  `HorizontalPodAutoscaler`. Matched exactly and case-sensitively against the
+  resource kind, so write it UpperCamelCase with no API group (a value that
+  cannot be a Kind is warned about rather than silently never matching). This disables only the *fail-fast* for them: with
   `wait-for-health` they still have to reach `Healthy` before the wait finishes,
   and if they never do, the wait ends in a timeout that names them.
 
@@ -174,6 +177,13 @@ Deployment itself at full readiness. Two knobs keep that from failing a deploy:
 The pod fail-fast is unaffected by either: a Pod stuck in `ImagePullBackOff` or
 `CrashLoopBackOff` still aborts within a couple of polls, which is the signal
 that actually distinguishes a broken rollout from a slow one.
+
+`deploy` refreshes before diffing and waits for the controller to clear the
+refresh annotation. If that does not finish within 60s the diff is computed
+against stale state, which is reported as a warning - and a stale **no-diff**
+is not treated as "nothing to do": `deploy` syncs instead, since a sync of an
+already-converged application is a no-op, while skipping it is how a deploy
+silently ships nothing.
 
 A restart is a resource action, not an ArgoCD *operation*, so after it the app
 keeps reporting the outcome of its **previous sync**. `deploy` snapshots that

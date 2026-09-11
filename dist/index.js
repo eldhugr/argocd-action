@@ -29547,10 +29547,25 @@ function parseBool(value, fallback = false) {
  * Parse a positive number from an input, falling back when the value is empty
  * or not a finite positive number. Guards against `Number('10m') === NaN`
  * silently producing a `NaN` deadline that never fires.
+ *
+ * A non-empty value that does not parse is warned about rather than swallowed:
+ * `timeout: '10m'` and `degraded-grace: '90s'` are easy to write and, left
+ * silent, look exactly like the default having been chosen deliberately.
+ *
+ * `allowZero` admits 0 for inputs where "off"/"immediately" is a real setting
+ * (`degraded-grace`) rather than a mistake to be corrected to the default.
  */
-function parseNumber(value, fallback) {
-  const n = Number(String(value ?? '').trim());
-  return Number.isFinite(n) && n > 0 ? n : fallback
+function parseNumber(value, fallback, { allowZero = false, name = '' } = {}) {
+  const raw = String(value ?? '').trim();
+  const n = Number(raw);
+  if (Number.isFinite(n) && (n > 0 || (allowZero && n === 0))) return n
+  if (raw) {
+    warning(
+      `Ignoring ${name ? `\`${name}\`` : 'input'} value "${raw}" - expected a ` +
+        `${allowZero ? 'non-negative' : 'positive'} number of seconds; using ${fallback} instead.`
+    );
+  }
+  return fallback
 }
 
 /**
@@ -29731,6 +29746,26 @@ function worstHealth(statuses) {
 }
 
 /**
+ * Heuristic: does this parameter name look like it holds a secret? Matches common
+ * substrings (password, token, secret, credential, ...) and any name ending in
+ * "key" (`tls.key`, `apiKey`, ...). Separators and case are ignored, so `api-key`,
+ * `api_key` and `apiKey` all match. Errs toward masking; used to redact values in
+ * step summaries and logs.
+ *
+ * The ambiguous token "auth" is judged on the leaf segment only: a Helm parameter
+ * path like `auth-web.release.commitSHA` carries the app/chart name (`auth-web`,
+ * `oauth-proxy`, ...) in its ancestor segments, and matching "auth" there would
+ * mask the commit SHA / ref everywhere in the job. As a leaf it still catches
+ * `basicAuth`, `oauth`, etc.
+ */
+function isSecretName(name) {
+  const n = String(name || '').toLowerCase().replace(/[-_.]/g, '');
+  if (/pass|pwd|secret|token|credential|signature|apikey|accesskey|privatekey/.test(n) || /key$/.test(n)) return true
+  const leaf = String(name || '').toLowerCase().split('.').pop().replace(/[-_]/g, '');
+  return /auth/.test(leaf)
+}
+
+/**
  * Disable TLS certificate verification process-wide. Used for the `insecure`
  * option; relies on the action running in its own short-lived process. Avoids a
  * dependency on undici just to pass a custom dispatcher to `fetch`.
@@ -29750,9 +29785,19 @@ const RETRY_CAP_MS = 5000;
 /**
  * Gateway/overload statuses that mean the request almost certainly never reached
  * (or was rejected before) the ArgoCD backend, so they are safe to retry for any
- * method. 500 is ambiguous and only retried for idempotent methods.
+ * method: 429 is refused up front, and 502/503 are a proxy with no healthy
+ * upstream to hand it to.
  */
-const ALWAYS_RETRY_STATUS = new Set([429, 502, 503, 504]);
+const ALWAYS_RETRY_STATUS = new Set([429, 502, 503]);
+
+/**
+ * Ambiguous statuses: the backend may well have received the request and acted
+ * on it, so they are retried for idempotent methods only. A 504 in particular
+ * means the upstream *did* take the request and was merely slow to answer -
+ * retrying `POST /sync` on one can trigger a second sync operation. A 500 is
+ * the same bet from the other direction: the handler ran and then failed.
+ */
+const IDEMPOTENT_RETRY_STATUS = new Set([500, 504]);
 
 /** GET/PUT/DELETE are idempotent - safe to retry on a transport error too. */
 function isIdempotent(method) {
@@ -29779,7 +29824,7 @@ class ArgoApiError extends Error {
 
 function isRetryableStatus(status, idempotent) {
   if (ALWAYS_RETRY_STATUS.has(status)) return true
-  return idempotent && status === 500
+  return idempotent && IDEMPOTENT_RETRY_STATUS.has(status)
 }
 
 /** Exponential backoff with mild jitter, capped at RETRY_CAP_MS. */
@@ -29933,6 +29978,11 @@ class ArgoClient {
     if (!data.access_token) {
       throw new Error('OIDC token exchange succeeded but no access_token was returned.')
     }
+    // Minted here, so GitHub has no way to know it is a credential: register it
+    // before it can reach a log line or an error message. The subject ID token
+    // is one too, and is equally unknown to the runner's masking.
+    setSecret(idToken);
+    setSecret(data.access_token);
     return new ArgoClient({ baseUrl, token: data.access_token, insecure, appNamespace })
   }
 
@@ -29956,6 +30006,8 @@ class ArgoClient {
     if (!data.token) {
       throw new Error('Login succeeded but no token was returned.')
     }
+    // A fresh session token the runner cannot know to mask - see loginOidc.
+    setSecret(data.token);
     return new ArgoClient({ baseUrl, token: data.token, insecure, appNamespace })
   }
 
@@ -30161,25 +30213,6 @@ function statusCell(appStatus, scopeStatus) {
 /** Placeholder shown in place of a masked secret value. */
 const MASK = '***';
 
-/**
- * Heuristic: does this parameter name look like it holds a secret? Matches common
- * substrings (password, token, secret, credential, ...) and any name ending in
- * "key" (`tls.key`, `apiKey`, ...). Separators and case are ignored, so `api-key`,
- * `api_key` and `apiKey` all match. Errs toward masking; used to redact values in
- * step summaries and logs.
- *
- * The ambiguous token "auth" is judged on the leaf segment only: a Helm parameter
- * path like `auth-web.release.commitSHA` carries the app/chart name (`auth-web`,
- * `oauth-proxy`, ...) in its ancestor segments, and matching "auth" there would
- * mask the commit SHA / ref everywhere in the job. As a leaf it still catches
- * `basicAuth`, `oauth`, etc.
- */
-function isSecretName(name) {
-  const n = String(name || '').toLowerCase().replace(/[-_.]/g, '');
-  if (/pass|pwd|secret|token|credential|signature|apikey|accesskey|privatekey/.test(n) || /key$/.test(n)) return true
-  const leaf = String(name || '').toLowerCase().split('.').pop().replace(/[-_]/g, '');
-  return /auth/.test(leaf)
-}
 
 /** The first revision, shortened to a 7-char sha when it looks like one. */
 function shortRevision(revision) {
@@ -30205,19 +30238,36 @@ function table(headers, rows) {
 }
 
 /**
+ * Budget for one summary block. GitHub caps the whole step-summary file at
+ * 1MiB and rejects the write once it is exceeded - losing the *entire* summary,
+ * not just the overflow. `unified-diff` on a large application can get there on
+ * its own, so a block is truncated to fit rather than risking the lot.
+ */
+const MAX_SUMMARY_BYTES = 800 * 1024;
+
+/**
  * Append a self-contained summary block to the GitHub step summary, followed by
  * a horizontal rule so several action steps in one job stay visually separated.
- * Best-effort: never throws (the step summary is unavailable when run locally).
+ * Best-effort: never throws (the step summary is unavailable when run locally),
+ * but a failure is reported at debug level rather than vanishing - a summary
+ * that silently never appeared is otherwise indistinguishable from one that was
+ * never written.
  *
  * @param {string} title  section heading, e.g. "ArgoCD Deploy"
  * @param {string[]} lines body lines (headline, tables, notes)
  */
 async function writeSummary(title, lines) {
   try {
-    summary.addRaw(`### ${title}\n\n${lines.join('\n')}\n`, true).addSeparator();
+    let body = lines.join('\n');
+    if (Buffer.byteLength(body, 'utf8') > MAX_SUMMARY_BYTES) {
+      body = `${Buffer.from(body, 'utf8').subarray(0, MAX_SUMMARY_BYTES).toString('utf8')}\n\n_Summary truncated._`;
+      warning(`${title} summary exceeded ${Math.round(MAX_SUMMARY_BYTES / 1024)}KB and was truncated.`);
+    }
+    summary.addRaw(`### ${title}\n\n${body}\n`, true).addSeparator();
     await summary.write();
-  } catch {
-    // Step summary is best-effort (e.g. unavailable when run locally).
+  } catch (err) {
+    // Still best-effort, but say so: this is where a missing summary is lost.
+    debug(`Step summary unavailable (${err instanceof Error ? err.message : err}).`);
   }
 }
 
@@ -30348,9 +30398,34 @@ function toParams(parameters) {
 }
 
 /**
+ * Is every requested change present in `source`? Used to detect a lost update:
+ * ArgoCD's `PUT /spec` takes no resourceVersion, so it cannot reject a stale
+ * write, and two runs against the same application will silently overwrite one
+ * another. Reading our own write back is the only detection available.
+ */
+function changesApplied(source, { params = [], unset = [], images = [] }) {
+  const helm = source?.helm?.parameters || [];
+  const kustomize = source?.kustomize?.images || [];
+  return (
+    params.every((p) => helm.some((e) => e.name === p.name && e.value === p.value)) &&
+    unset.every((name) => !helm.some((e) => e.name === name)) &&
+    images.every((img) => kustomize.includes(img))
+  )
+}
+
+/** How many times to re-apply a spec update that a concurrent write clobbered. */
+const MAX_SPEC_ATTEMPTS = 3;
+
+/**
  * Apply Helm parameters to an application's source and persist the spec.
  * Reusable op shared by the `set` and `deploy` commands. Returns the parsed
  * inputs ({ params, unset, images }) so callers don't have to re-parse them.
+ *
+ * The read-modify-write is verified and retried. `PUT /spec` has no optimistic
+ * concurrency, so a second run landing between our GET and our PUT takes the
+ * spec with it and our parameters are gone - the deploy then syncs the *other*
+ * run's version and reports success. Reading the spec back catches that, and
+ * re-applying converges: each attempt rebases on whatever is now current.
  */
 async function setParameters(client, app, { parameters, unsetParameters, kustomizeImages, sourceName, sourcePosition, log = info } = {}) {
   const params = toParams(parameters);
@@ -30362,13 +30437,31 @@ async function setParameters(client, app, { parameters, unsetParameters, kustomi
     )
   }
 
-  const application = await client.getApp(app);
-  const spec = application.spec;
-  const source = selectSource(spec, { sourceName, sourcePosition });
+  for (let attempt = 1; ; attempt++) {
+    const application = await client.getApp(app);
+    const spec = application.spec;
+    const source = selectSource(spec, { sourceName, sourcePosition });
 
-  applyHelmParameters(source, params);
-  removeHelmParameters(source, unset);
-  applyKustomizeImages(source, images);
+    applyHelmParameters(source, params);
+    removeHelmParameters(source, unset);
+    applyKustomizeImages(source, images);
+
+    await client.updateSpec(app, spec);
+
+    const after = await client.getApp(app);
+    const written = selectSource(after.spec, { sourceName, sourcePosition });
+    if (changesApplied(written, { params, unset, images })) break
+
+    if (attempt >= MAX_SPEC_ATTEMPTS) {
+      throw new Error(
+        `Spec update for ${app} did not stick after ${MAX_SPEC_ATTEMPTS} attempts - ` +
+          'another run is updating the same application concurrently.'
+      )
+    }
+    warning(
+      `Spec update for ${app} was overwritten by a concurrent change; retrying (${attempt}/${MAX_SPEC_ATTEMPTS}).`
+    );
+  }
 
   for (const { name, value } of params) {
     // Secret-looking values are registered so GitHub redacts them everywhere in
@@ -30384,7 +30477,6 @@ async function setParameters(client, app, { parameters, unsetParameters, kustomi
     log(`set image ${image}`);
   }
 
-  await client.updateSpec(app, spec);
   log(`Updated spec for ${app}`);
   return { params, unset, images }
 }
@@ -30440,37 +30532,46 @@ function isObject(v) {
 
 /**
  * Walk two JSON values and collect the paths that differ. Returns an array of
- * { path, type } where type is 'added' | 'removed' | 'changed'.
+ * { path, type, owner } where type is 'added' | 'removed' | 'changed'.
+ *
+ * `owner` is the `name` of the nearest enclosing named object, carried down so
+ * the renderer can judge a value by what it belongs to rather than by its own
+ * key. Kubernetes puts secrets in `{name, value}` pairs - an EnvVar's path ends
+ * in the useless `.value` while the telling half, `API_TOKEN`, sits in a
+ * sibling field the path cannot see (see renderResourceDiff).
  */
-function deepDiff(live, target, path = '', acc = []) {
+function deepDiff(live, target, path = '', acc = [], owner = '') {
   if (live === target) return acc
 
   if (Array.isArray(live) && Array.isArray(target)) {
     const max = Math.max(live.length, target.length);
     for (let i = 0; i < max; i++) {
       const p = `${path}[${i}]`;
-      if (i >= live.length) acc.push({ path: p, type: 'added', after: target[i] });
-      else if (i >= target.length) acc.push({ path: p, type: 'removed', before: live[i] });
-      else deepDiff(live[i], target[i], p, acc);
+      if (i >= live.length) acc.push({ path: p, type: 'added', after: target[i], owner });
+      else if (i >= target.length) acc.push({ path: p, type: 'removed', before: live[i], owner });
+      else deepDiff(live[i], target[i], p, acc, owner);
     }
     return acc
   }
 
   if (isObject(live) && isObject(target)) {
+    // A named object renames the scope for everything beneath it; anything else
+    // inherits the name it sits under.
+    const named = typeof live.name === 'string' ? live.name : typeof target.name === 'string' ? target.name : owner;
     const keys = new Set([...Object.keys(live), ...Object.keys(target)]);
     for (const key of keys) {
       const p = path ? `${path}.${key}` : key;
       const inLive = Object.prototype.hasOwnProperty.call(live, key);
       const inTarget = Object.prototype.hasOwnProperty.call(target, key);
-      if (!inLive) acc.push({ path: p, type: 'added', after: target[key] });
-      else if (!inTarget) acc.push({ path: p, type: 'removed', before: live[key] });
-      else deepDiff(live[key], target[key], p, acc);
+      if (!inLive) acc.push({ path: p, type: 'added', after: target[key], owner: named });
+      else if (!inTarget) acc.push({ path: p, type: 'removed', before: live[key], owner: named });
+      else deepDiff(live[key], target[key], p, acc, named);
     }
     return acc
   }
 
   // Primitives (or type mismatch) that aren't strictly equal.
-  acc.push({ path: path || '(root)', type: 'changed', before: live, after: target });
+  acc.push({ path: path || '(root)', type: 'changed', before: live, after: target, owner });
   return acc
 }
 
@@ -30563,7 +30664,8 @@ function imageChanges(resources = []) {
 const DEFAULT_MAX_FIELDS = 50;
 /** Cap a single rendered value so one long field can't dominate the block. */
 const VALUE_CAP = 160;
-/** Placeholder for a masked Secret value (kept local to keep this module pure). */
+/** Placeholder for a masked value. Mirrors MASK in summary.js, which cannot be
+ * imported here without pulling @actions/core into this otherwise pure module. */
 const SECRET_MASK = '***';
 
 /** Render a JSON value as a single-line string for a diff line. */
@@ -30586,6 +30688,21 @@ function oneLine(value, cap = VALUE_CAP) {
 }
 
 /**
+ * Should this field's value be masked? True for every field of a `Secret`, and
+ * for any field whose own path or owning name looks like a credential.
+ *
+ * Resource kind alone is not enough: a `Secret`'s values are masked, but the
+ * same credential passed to a Deployment as `env: [{name: API_TOKEN, value:
+ * ...}]` is an ordinary field of an ordinary resource, and with `unified-diff`
+ * it would otherwise be printed verbatim into the job log and step summary.
+ * `owner` (the sibling `name`, carried down by deepDiff) is what catches that;
+ * `path` catches the cases that name themselves, like `...secretKeyRef.key`.
+ */
+function isSecretField({ path = '', owner = '' } = {}) {
+  return isSecretName(owner) || isSecretName(path)
+}
+
+/**
  * Format one field value for a diff line. The values of `Secret` resources are
  * masked so they never reach the step summary, a PR comment, or the job log.
  * Shared by the unified summary renderer and the `diff` command's job log.
@@ -30604,10 +30721,11 @@ function renderResourceDiff(r, { maxFields = DEFAULT_MAX_FIELDS } = {}) {
   if (r.status === 'added') return [`@@ ${id} (added) @@`, '+ (resource created)']
   if (r.status === 'pruned') return [`@@ ${id} (pruned) @@`, '- (resource deleted)']
 
-  const secret = r.kind === 'Secret';
-  const value = (x) => renderFieldValue(x, { secret });
+  const wholeResourceIsSecret = r.kind === 'Secret';
   const lines = [`@@ ${id} @@`];
   for (const p of r.paths.slice(0, maxFields)) {
+    const secret = wholeResourceIsSecret || isSecretField(p);
+    const value = (x) => renderFieldValue(x, { secret });
     if (p.type === 'added') {
       lines.push(`+ ${p.path}: ${value(p.after)}`);
     } else if (p.type === 'removed') {
@@ -30637,35 +30755,56 @@ function renderUnifiedDiff(resources = [], { maxFields = DEFAULT_MAX_FIELDS } = 
 
 const REFRESH_ANNOTATION = 'argocd.argoproj.io/refresh';
 
+/** How long to wait for the controller to finish a requested refresh. */
+const REFRESH_TIMEOUT_MS = 60000;
+
 /**
  * Trigger a refresh and wait until the controller has cleared the refresh
  * annotation, so managed-resources reflects the freshly reconciled state.
+ *
+ * @returns {Promise<boolean>} whether the refresh actually completed. A `false`
+ *   means the diff that follows is computed against *stale* state, which the
+ *   caller must not read as authoritative - see computeDiff.
  */
-async function refreshAndWait(client, app, refresh, { timeoutMs = 60000, intervalMs = 2000, log = info } = {}) {
+async function refreshAndWait(client, app, refresh, { timeoutMs = REFRESH_TIMEOUT_MS, intervalMs = 2000 } = {}) {
   await client.getApp(app, { refresh });
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const application = await client.getApp(app);
     const annotations = application.metadata?.annotations || {};
-    if (!annotations[REFRESH_ANNOTATION]) return
+    if (!annotations[REFRESH_ANNOTATION]) return true
     await sleep(intervalMs);
   }
-  log(`Refresh did not complete within ${Math.round(timeoutMs / 1000)}s; diffing current state anyway.`);
+  return false
 }
 
 /**
  * Refresh (optionally) and compute the live-vs-target diff for an application.
  * Reusable op shared by the `diff` and `deploy` commands.
  *
- * @returns {Promise<{hasDiff: boolean, resources: object[]}>}
+ * `refreshed` reports whether the target state the diff is based on is current.
+ * It is `false` only when a requested refresh did not finish in time, and it
+ * matters most when the diff comes back *empty*: "no diff" computed against
+ * stale state is indistinguishable from "nothing to do", and in `deploy` that
+ * is the difference between syncing the new image and silently not deploying
+ * at all. Callers that branch on `hasDiff` must check it.
+ *
+ * @returns {Promise<{hasDiff: boolean, resources: object[], refreshed: boolean}>}
  */
-async function computeDiff(client, app, { refresh = 'normal', log = info } = {}) {
+async function computeDiff(client, app, { refresh = 'normal', refreshTimeoutMs, log = info } = {}) {
+  let refreshed = true;
   if (refresh && refresh !== 'false') {
     log(`Refreshing ${app} (${refresh})...`);
-    await refreshAndWait(client, app, refresh, { log });
+    refreshed = await refreshAndWait(client, app, refresh, { timeoutMs: refreshTimeoutMs });
+    if (!refreshed) {
+      warning(
+        `Refresh of ${app} did not complete within ${Math.round((refreshTimeoutMs || REFRESH_TIMEOUT_MS) / 1000)}s; ` +
+          'the diff below is computed against stale state and may under-report changes.'
+      );
+    }
   }
   const managed = await client.getManagedResources(app);
-  return diffManagedResources(managed.items || [])
+  return { ...diffManagedResources(managed.items || []), refreshed }
 }
 
 /**
@@ -30682,8 +30821,9 @@ function logDiff(app, { hasDiff, resources }, { log = info, unified = false } = 
   log(`Found differences in ${changed.length} resource(s) for ${app}:`);
   for (const r of changed) {
     log(`  ${r.status.padEnd(8)} ${resourceId(r)}`);
-    const secret = r.kind === 'Secret';
+    const wholeResourceIsSecret = r.kind === 'Secret';
     for (const p of r.paths.slice(0, 25)) {
+      const secret = wholeResourceIsSecret || isSecretField(p);
       if (!unified) {
         log(`      ${p.type}: ${p.path}`);
       } else if (p.type === 'added') {
@@ -30787,6 +30927,34 @@ function isPriorOperation(op, prior) {
 }
 
 /**
+ * Is this a `Degraded` resource whose kind the caller has excluded? The single
+ * spelling of that question: the fail-fast decision (degradedBeyondIgnored) and
+ * the message that explains it (describeProblems) must not be able to disagree
+ * about which resources the ignore list covers.
+ */
+function isIgnoredDegraded(resource, ignoreKinds) {
+  return resource.health?.status === 'Degraded' && ignoreKinds.includes(resource.kind)
+}
+
+/**
+ * Is the `Degraded` roll-up attributable to a resource the caller has *not*
+ * excluded by kind? A `HorizontalPodAutoscaler` that cannot read metrics for
+ * pods nothing has scraped yet drags the whole app to `Degraded` on every
+ * rollout, and says nothing about whether the rollout worked.
+ *
+ * The fallback is a property of the data, not of the list: when no entry is
+ * Degraded - `status.resources` empty, absent, or a roll-up ArgoCD derived some
+ * other way - there is nothing to attribute the health to, so the roll-up alone
+ * decides, exactly as it did before the list existed. Only when we *can* see
+ * which resources are Degraded do we require one of them to be of a kind that
+ * counts.
+ */
+function degradedBeyondIgnored(resources, ignoreKinds) {
+  const degraded = resources.filter((r) => r.health?.status === 'Degraded');
+  return degraded.length === 0 || degraded.some((r) => !isIgnoredDegraded(r, ignoreKinds))
+}
+
+/**
  * Evaluate whether the application currently satisfies the wait conditions.
  *
  * `priorOperation` is the operation state observed before the caller acted;
@@ -30854,21 +31022,15 @@ function evaluate(app, { forSync, forHealth, forOperation, resources = [], ignor
   // rest of the timeout. Guarded on no in-flight operation, since a queued or
   // running sync may still flip the app back to Progressing. Scoped: only a
   // Degraded resource *in scope* counts.
-  //
-  // `ignoreDegradedKinds` narrows it further, by kind: a `HorizontalPodAutoscaler`
-  // that cannot read metrics for pods that have not been scraped yet drags the
-  // whole app to `Degraded` on every rollout, and says nothing about whether the
-  // rollout worked. When the list is set, the roll-up must still be `Degraded`
-  // *and* a resource of some other kind must be the one that is - so a
-  // `status.resources` we cannot see (empty or absent) never fails fast.
-  const degradedResources = (scoped ? selected : status.resources || []).filter(
-    (r) => r.health?.status === 'Degraded' && !ignoreDegradedKinds.includes(r.kind)
-  );
+  // `ignoreDegradedKinds` narrows it further (see degradedBeyondIgnored). With
+  // no list that predicate is true whenever the roll-up is, so short-circuiting
+  // it keeps the default path from scanning `status.resources` at all.
   const healthDegraded =
     forHealth &&
     effectiveHealth === 'Degraded' &&
     !operationPending &&
-    (ignoreDegradedKinds.length === 0 || degradedResources.length > 0);
+    (ignoreDegradedKinds.length === 0 ||
+      degradedBeyondIgnored(scoped ? selected : status.resources || [], ignoreDegradedKinds));
 
   return {
     syncStatus,
@@ -30923,6 +31085,12 @@ const POD_FAIL_THRESHOLD = { image: 2, config: 2, crash: 3 };
  * A rollout Kubernetes has genuinely given up on stays Degraded indefinitely,
  * so the grace only delays that abort - still an order of magnitude below the
  * default 600s timeout.
+ *
+ * 90s is twice the worst observed blip, which is the whole derivation: long
+ * enough that a transient cannot reach it, short enough to stay a fail-*fast*.
+ * Note it has to fit inside `timeoutSeconds` to have any effect at all - with a
+ * `timeout` below the grace the deadline always wins and the abort never fires,
+ * which is a degradation to the old wait-it-out behaviour, not a failure.
  */
 const DEGRADED_GRACE_MS = 90000;
 
@@ -31020,8 +31188,15 @@ function findPodFailures(tree, resources = []) {
  * rather than just the state. The operation message is left out when it is not
  * a problem: a successful operation's ("successfully synced ..."), or that of
  * the operation that had already finished before the caller acted.
+ *
+ * `ignoreDegradedKinds` drops the resources the caller has declared are not a
+ * rollout failure. Passed only by the `Degraded` fail-fast, so its message
+ * names what actually justified the abort rather than the very noise the list
+ * exists to silence - and so that noise cannot crowd the real cause out of the
+ * five-problem cap. A *timeout* still reports them: there, an ignored resource
+ * that never went Healthy genuinely is what the wait was stuck on.
  */
-function describeProblems(application, { resources = [], priorOperation } = {}) {
+function describeProblems(application, { resources = [], ignoreDegradedKinds = [], priorOperation } = {}) {
   const problems = [];
   const op = application.status?.operationState;
   if (op?.message && op.phase !== 'Succeeded' && !isPriorOperation(op, priorOperation)) {
@@ -31034,6 +31209,7 @@ function describeProblems(application, { resources = [], priorOperation } = {}) 
     // Scoped: an unrelated resource's health is not this wait's problem.
     if (resources.length > 0 && !matchesResource(r, resources)) continue
     const h = r.health;
+    if (isIgnoredDegraded(r, ignoreDegradedKinds)) continue
     if (h?.status && h.status !== 'Healthy') {
       problems.push(`${r.kind}/${r.name} ${h.status}${h.message ? `: ${h.message}` : ''}`);
     }
@@ -31099,6 +31275,17 @@ async function waitForApp(client, app, {
   // When the current unbroken `Degraded` streak started, for the grace below.
   // Reset to null whenever the app is seen in any other state.
   let degradedSince = null;
+  const graceSeconds = Math.round(degradedGraceMs / 1000);
+  // A grace the deadline always beats makes `fail-on-rollout-failure` dead
+  // config: the wait ends in a plain timeout and the abort never fires. Not an
+  // error (the wait still fails, just later and less precisely), but silent
+  // until you wonder why the fail-fast you enabled never did anything.
+  if (failOnRolloutFailure && forHealth && degradedGraceMs > 0 && degradedGraceMs >= timeoutSeconds * 1000) {
+    warning(
+      `degraded-grace (${graceSeconds}s) is not shorter than timeout (${timeoutSeconds}s), so the Degraded ` +
+        `fail-fast for ${app} can never fire - it will time out instead. Lower degraded-grace or raise timeout.`
+    );
+  }
   // Timestamp of the last resource-tree fetch, to throttle it below the poll
   // interval. Seeded to now so the first fetch waits one podCheckIntervalMs.
   let lastPodCheck = Date.now();
@@ -31108,7 +31295,7 @@ async function waitForApp(client, app, {
     firstPoll = false;
 
     const ev = evaluate(application, { forSync, forHealth, forOperation, resources, ignoreDegradedKinds, priorOperation });
-    const problems = () => describeProblems(application, { resources, priorOperation });
+    const problems = (extra) => describeProblems(application, { resources, priorOperation, ...extra });
     const status = {
       syncStatus: ev.syncStatus,
       healthStatus: ev.healthStatus,
@@ -31157,7 +31344,7 @@ async function waitForApp(client, app, {
     // A finished-but-failed operation is a reliable terminal signal, so abort
     // at once.
     if (ev.operationFailed) {
-      const detail = problems().join('; ') || ev.operationMessage || ev.opPhase;
+      const detail = problems({ ignoreDegradedKinds }).join('; ') || ev.operationMessage || ev.opPhase;
       throw new Error(`Operation failed for ${app}: ${detail}`)
     }
 
@@ -31166,17 +31353,17 @@ async function waitForApp(client, app, {
     // blip a *healthy* rollout produces on its own (see DEGRADED_GRACE_MS).
     // ev.healthDegraded already resets to false while an operation is pending,
     // so a fresh sync restarts the clock.
-    if (failOnRolloutFailure && ev.healthDegraded) {
-      if (degradedSince === null) {
-        degradedSince = Date.now();
-        log(`Degraded; allowing ${Math.round(degradedGraceMs / 1000)}s for it to recover before failing the rollout.`);
-      } else if (Date.now() - degradedSince >= degradedGraceMs) {
-        const detail = problems().join('; ') || ev.opPhase;
-        const held = Math.round((Date.now() - degradedSince) / 1000);
-        throw new Error(`Rollout Degraded for ${app} (${held}s without recovering): ${detail}`)
-      }
-    } else {
+    const degradedFor = degradedSince === null ? 0 : Date.now() - degradedSince;
+    if (!failOnRolloutFailure || !ev.healthDegraded) {
       degradedSince = null;
+    } else if (degradedSince === null) {
+      // First poll of a streak has no elapsed time yet, so it can never abort -
+      // which is what makes the grace a genuine "twice seen" debounce even at 0.
+      degradedSince = Date.now();
+      log(`Degraded; allowing ${graceSeconds}s for it to recover before failing the rollout.`);
+    } else if (degradedFor >= degradedGraceMs) {
+      const detail = problems({ ignoreDegradedKinds }).join('; ') || ev.opPhase;
+      throw new Error(`Rollout Degraded for ${app} (${Math.round(degradedFor / 1000)}s without recovering): ${detail}`)
     }
 
     // Fail fast on a Pod that cannot start (bad image, missing config, crash
@@ -31216,7 +31403,7 @@ async function waitForApp(client, app, {
         const tripped = [...next.entries()].find(([, v]) => v.count >= (POD_FAIL_THRESHOLD[v.cls] || 3));
         if (tripped) {
           const [podName, v] = tripped;
-          const detail = problems().join('; ');
+          const detail = problems({ ignoreDegradedKinds }).join('; ');
           throw new Error(`Pod ${podName} for ${app} is not starting: ${v.reason}${detail ? ` - ${detail}` : ''}.`)
         }
       }
@@ -31233,13 +31420,43 @@ async function waitForApp(client, app, {
 }
 
 /**
- * The two fail-fast tuning inputs shared by every command that waits, read once
- * so `wait`, `sync`, `deploy` and `rollback` cannot drift apart on them.
+ * A Kubernetes Kind is UpperCamelCase with no separators. `ignore-degraded-kinds`
+ * is matched exactly and case-sensitively against `status.resources[].kind`, so
+ * anything else silently never matches - and the symptom is the deploy failing
+ * 90s later on the very resource the user meant to exclude. Warn rather than
+ * throw (this list may name a CRD we cannot know), mirroring the treatment of
+ * the other free-form input in warnUnknownSyncOptions.
+ *
+ * @returns {string[]} `kinds` unchanged, so it can wrap the parse in place.
+ */
+function warnMalformedKinds(kinds) {
+  for (const kind of kinds) {
+    if (!/^[A-Z][A-Za-z0-9]*$/.test(kind)) {
+      warning(
+        `"${kind}" does not look like a Kubernetes Kind and will never match - ` +
+          'use exact UpperCamelCase with no group or separators (e.g. HorizontalPodAutoscaler).'
+      );
+    }
+  }
+  return kinds
+}
+
+/**
+ * The rollout fail-fast inputs - the switch and the two knobs that tune it -
+ * read in one place so `wait`, `sync`, `deploy` and `rollback` cannot drift
+ * apart on them.
  */
 function readRolloutFailureOptions() {
   return {
-    ignoreDegradedKinds: parseList(getInput('ignore-degraded-kinds')),
-    degradedGraceMs: parseNumber(getInput('degraded-grace'), DEGRADED_GRACE_MS / 1000) * 1000
+    failOnRolloutFailure: parseBool(getInput('fail-on-rollout-failure'), true),
+    ignoreDegradedKinds: warnMalformedKinds(parseList(getInput('ignore-degraded-kinds'))),
+    // allowZero: 0 is a real choice here - it restores the old "abort on the
+    // second consecutive Degraded poll" behaviour - not a typo to correct.
+    degradedGraceMs:
+      parseNumber(getInput('degraded-grace'), DEGRADED_GRACE_MS / 1000, {
+        allowZero: true,
+        name: 'degraded-grace'
+      }) * 1000
   }
 }
 
@@ -31252,7 +31469,6 @@ async function run$7(client, app) {
       forSync: parseBool(getInput('wait-for-sync'), true),
       forHealth: parseBool(getInput('wait-for-health'), true),
       forOperation: parseBool(getInput('wait-for-operation'), true),
-      failOnRolloutFailure: parseBool(getInput('fail-on-rollout-failure'), true),
       ...readRolloutFailureOptions(),
       resources: parseResources(getInput('resources')),
       refresh: getInput('refresh'),
@@ -31467,7 +31683,6 @@ async function run$6(client, app) {
     forSync: parseBool(getInput('wait-for-sync'), true),
     forHealth: parseBool(getInput('wait-for-health'), true),
     forOperation: parseBool(getInput('wait-for-operation'), true),
-    failOnRolloutFailure: parseBool(getInput('fail-on-rollout-failure'), true),
     ...readRolloutFailureOptions(),
     resources: body.resources || [],
     priorOperation,
@@ -31540,8 +31755,10 @@ function readSettings() {
     forSync: parseBool(getInput('wait-for-sync'), true),
     forHealth: parseBool(getInput('wait-for-health'), true),
     forOperation: parseBool(getInput('wait-for-operation'), true),
-    failOnRolloutFailure: parseBool(getInput('fail-on-rollout-failure'), true),
-    ...readRolloutFailureOptions()
+    // Kept as one object rather than spread, so deployOne can forward the whole
+    // group to waitForApp. Spreading it here would mean re-listing every key at
+    // the call site - the drift readRolloutFailureOptions exists to prevent.
+    rolloutFailure: readRolloutFailureOptions()
   }
 }
 
@@ -31676,6 +31893,15 @@ async function deployOne(client, app, settings) {
     const restarted = await restartResources(client, app, { kinds: settings.restartKinds, log });
     result.action = `restart(${restarted.length})`;
     waitOn = restarted;
+  } else if (!diff.refreshed) {
+    // "No diff" that was computed against stale state is not evidence there is
+    // nothing to do - the refresh simply did not land in time. Taking the
+    // no-diff branch here is how a deploy silently ships nothing, so sync
+    // instead: an ArgoCD sync of an already-converged app is a no-op.
+    log(`No diff for ${app}, but the refresh did not complete - syncing rather than trusting a stale diff.`);
+    await client.sync(app, settings.syncBody);
+    result.action = 'sync';
+    waitOn = settings.syncBody.resources || [];
   } else {
     log(`No diff for ${app} - nothing to do.`);
     result.action = 'none';
@@ -31689,9 +31915,7 @@ async function deployOne(client, app, settings) {
     forSync: settings.forSync,
     forHealth: settings.forHealth,
     forOperation: settings.forOperation,
-    failOnRolloutFailure: settings.failOnRolloutFailure,
-    ignoreDegradedKinds: settings.ignoreDegradedKinds,
-    degradedGraceMs: settings.degradedGraceMs,
+    ...settings.rolloutFailure,
     resources: waitOn,
     priorOperation,
     refresh: result.action !== 'none' ? settings.refresh : undefined,
@@ -32037,7 +32261,6 @@ async function run$3(client, app) {
     forSync: parseBool(getInput('wait-for-sync'), true),
     forHealth: parseBool(getInput('wait-for-health'), true),
     forOperation: parseBool(getInput('wait-for-operation'), true),
-    failOnRolloutFailure: parseBool(getInput('fail-on-rollout-failure'), true),
     ...readRolloutFailureOptions(),
     priorOperation: application.status?.operationState,
     refresh: 'normal'

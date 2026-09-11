@@ -129,9 +129,34 @@ export function toParams(parameters) {
 }
 
 /**
+ * Is every requested change present in `source`? Used to detect a lost update:
+ * ArgoCD's `PUT /spec` takes no resourceVersion, so it cannot reject a stale
+ * write, and two runs against the same application will silently overwrite one
+ * another. Reading our own write back is the only detection available.
+ */
+export function changesApplied(source, { params = [], unset = [], images = [] }) {
+  const helm = source?.helm?.parameters || []
+  const kustomize = source?.kustomize?.images || []
+  return (
+    params.every((p) => helm.some((e) => e.name === p.name && e.value === p.value)) &&
+    unset.every((name) => !helm.some((e) => e.name === name)) &&
+    images.every((img) => kustomize.includes(img))
+  )
+}
+
+/** How many times to re-apply a spec update that a concurrent write clobbered. */
+export const MAX_SPEC_ATTEMPTS = 3
+
+/**
  * Apply Helm parameters to an application's source and persist the spec.
  * Reusable op shared by the `set` and `deploy` commands. Returns the parsed
  * inputs ({ params, unset, images }) so callers don't have to re-parse them.
+ *
+ * The read-modify-write is verified and retried. `PUT /spec` has no optimistic
+ * concurrency, so a second run landing between our GET and our PUT takes the
+ * spec with it and our parameters are gone - the deploy then syncs the *other*
+ * run's version and reports success. Reading the spec back catches that, and
+ * re-applying converges: each attempt rebases on whatever is now current.
  */
 export async function setParameters(client, app, { parameters, unsetParameters, kustomizeImages, sourceName, sourcePosition, log = core.info } = {}) {
   const params = toParams(parameters)
@@ -143,13 +168,31 @@ export async function setParameters(client, app, { parameters, unsetParameters, 
     )
   }
 
-  const application = await client.getApp(app)
-  const spec = application.spec
-  const source = selectSource(spec, { sourceName, sourcePosition })
+  for (let attempt = 1; ; attempt++) {
+    const application = await client.getApp(app)
+    const spec = application.spec
+    const source = selectSource(spec, { sourceName, sourcePosition })
 
-  applyHelmParameters(source, params)
-  removeHelmParameters(source, unset)
-  applyKustomizeImages(source, images)
+    applyHelmParameters(source, params)
+    removeHelmParameters(source, unset)
+    applyKustomizeImages(source, images)
+
+    await client.updateSpec(app, spec)
+
+    const after = await client.getApp(app)
+    const written = selectSource(after.spec, { sourceName, sourcePosition })
+    if (changesApplied(written, { params, unset, images })) break
+
+    if (attempt >= MAX_SPEC_ATTEMPTS) {
+      throw new Error(
+        `Spec update for ${app} did not stick after ${MAX_SPEC_ATTEMPTS} attempts - ` +
+          'another run is updating the same application concurrently.'
+      )
+    }
+    core.warning(
+      `Spec update for ${app} was overwritten by a concurrent change; retrying (${attempt}/${MAX_SPEC_ATTEMPTS}).`
+    )
+  }
 
   for (const { name, value } of params) {
     // Secret-looking values are registered so GitHub redacts them everywhere in
@@ -165,7 +208,6 @@ export async function setParameters(client, app, { parameters, unsetParameters, 
     log(`set image ${image}`)
   }
 
-  await client.updateSpec(app, spec)
   log(`Updated spec for ${app}`)
   return { params, unset, images }
 }

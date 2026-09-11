@@ -52,8 +52,10 @@ function readSettings() {
     forSync: parseBool(core.getInput('wait-for-sync'), true),
     forHealth: parseBool(core.getInput('wait-for-health'), true),
     forOperation: parseBool(core.getInput('wait-for-operation'), true),
-    failOnRolloutFailure: parseBool(core.getInput('fail-on-rollout-failure'), true),
-    ...readRolloutFailureOptions()
+    // Kept as one object rather than spread, so deployOne can forward the whole
+    // group to waitForApp. Spreading it here would mean re-listing every key at
+    // the call site - the drift readRolloutFailureOptions exists to prevent.
+    rolloutFailure: readRolloutFailureOptions()
   }
 }
 
@@ -188,6 +190,15 @@ async function deployOne(client, app, settings) {
     const restarted = await restartResources(client, app, { kinds: settings.restartKinds, log })
     result.action = `restart(${restarted.length})`
     waitOn = restarted
+  } else if (!diff.refreshed) {
+    // "No diff" that was computed against stale state is not evidence there is
+    // nothing to do - the refresh simply did not land in time. Taking the
+    // no-diff branch here is how a deploy silently ships nothing, so sync
+    // instead: an ArgoCD sync of an already-converged app is a no-op.
+    log(`No diff for ${app}, but the refresh did not complete - syncing rather than trusting a stale diff.`)
+    await client.sync(app, settings.syncBody)
+    result.action = 'sync'
+    waitOn = settings.syncBody.resources || []
   } else {
     log(`No diff for ${app} - nothing to do.`)
     result.action = 'none'
@@ -201,9 +212,7 @@ async function deployOne(client, app, settings) {
     forSync: settings.forSync,
     forHealth: settings.forHealth,
     forOperation: settings.forOperation,
-    failOnRolloutFailure: settings.failOnRolloutFailure,
-    ignoreDegradedKinds: settings.ignoreDegradedKinds,
-    degradedGraceMs: settings.degradedGraceMs,
+    ...settings.rolloutFailure,
     resources: waitOn,
     priorOperation,
     refresh: result.action !== 'none' ? settings.refresh : undefined,

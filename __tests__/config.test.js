@@ -3,7 +3,7 @@ import * as core from '../__fixtures__/core.js'
 
 jest.unstable_mockModule('@actions/core', () => core)
 
-const { normalizeBaseUrl, parseBool, resolveConfig } = await import('../src/config.js')
+const { normalizeBaseUrl, parseBool, parseNumber, resolveConfig } = await import('../src/config.js')
 
 describe('normalizeBaseUrl', () => {
   it('adds https scheme', () => {
@@ -70,5 +70,30 @@ describe('resolveConfig insecure', () => {
     withInputs({ server: 'argo.example', 'auth-token': 't', insecure: '' })
 
     expect(resolveConfig().insecure).toBe(false)
+  })
+})
+
+describe('parseNumber', () => {
+  it('falls back on an empty value without warning', () => {
+    core.warning.mockClear()
+    expect(parseNumber('', 600)).toBe(600)
+    expect(core.warning).not.toHaveBeenCalled()
+  })
+
+  it('warns rather than silently defaulting on a unit suffix', () => {
+    // `timeout: '10m'` and `degraded-grace: '90s'` are easy to write, and a
+    // silent fallback is indistinguishable from choosing the default.
+    core.warning.mockClear()
+    expect(parseNumber('90s', 600, { name: 'degraded-grace' })).toBe(600)
+    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/degraded-grace.*"90s"/))
+  })
+
+  it('rejects zero by default but accepts it with allowZero', () => {
+    expect(parseNumber('0', 90)).toBe(90)
+    expect(parseNumber('0', 90, { allowZero: true })).toBe(0)
+  })
+
+  it('rejects a negative value either way', () => {
+    expect(parseNumber('-5', 90, { allowZero: true })).toBe(90)
   })
 })

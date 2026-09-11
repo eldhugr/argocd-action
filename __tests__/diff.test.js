@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals'
-import { deepDiff, diffResource, diffManagedResources, renderUnifiedDiff, imageChanges } from '../src/diff.js'
+import { deepDiff, diffResource, diffManagedResources, isSecretField, renderUnifiedDiff, imageChanges } from '../src/diff.js'
 
 describe('deepDiff', () => {
   it('produces no diff for identical objects regardless of key order', () => {
@@ -223,5 +223,42 @@ describe('imageChanges', () => {
       { spec: { template: { spec: { containers: [{ imagePullPolicy: 'IfNotPresent' }] } } } }
     )
     expect(imageChanges([r])).toEqual([])
+  })
+})
+
+describe('isSecretField', () => {
+  it('masks an env value by its sibling name, which the path cannot show', () => {
+    // The path ends in the useless `.value`; `API_TOKEN` is the telling half.
+    const live = { spec: { containers: [{ env: [{ name: 'API_TOKEN', value: 'old-secret' }] }] } }
+    const target = { spec: { containers: [{ env: [{ name: 'API_TOKEN', value: 'new-secret' }] }] } }
+    const [entry] = deepDiff(live, target)
+    expect(entry.path).toMatch(/\.value$/)
+    expect(entry.owner).toBe('API_TOKEN')
+    expect(isSecretField(entry)).toBe(true)
+  })
+
+  it('leaves an ordinary env value alone', () => {
+    const live = { env: [{ name: 'LOG_LEVEL', value: 'info' }] }
+    const target = { env: [{ name: 'LOG_LEVEL', value: 'debug' }] }
+    const [entry] = deepDiff(live, target)
+    expect(isSecretField(entry)).toBe(false)
+  })
+
+  it('keeps a secret env value out of the rendered diff of a non-Secret resource', () => {
+    const r = {
+      kind: 'Deployment',
+      name: 'web',
+      namespace: 'ns',
+      changed: true,
+      status: 'modified',
+      paths: deepDiff(
+        { env: [{ name: 'DB_PASSWORD', value: 'hunter2' }, { name: 'PORT', value: '80' }] },
+        { env: [{ name: 'DB_PASSWORD', value: 'hunter3' }, { name: 'PORT', value: '8080' }] }
+      )
+    }
+    const out = renderUnifiedDiff([r])
+    expect(out).not.toMatch(/hunter2|hunter3/)
+    expect(out).toMatch(/\*\*\*/)
+    expect(out).toMatch(/8080/) // the harmless one is still shown
   })
 })

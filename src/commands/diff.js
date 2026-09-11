@@ -1,40 +1,61 @@
 import * as core from '@actions/core'
-import { diffManagedResources, renderUnifiedDiff, renderFieldValue } from '../diff.js'
+import { diffManagedResources, isSecretField, renderUnifiedDiff, renderFieldValue } from '../diff.js'
 import { parseBool } from '../config.js'
 import { sleep, resourceId } from '../util.js'
 import { appLink, code, table, writeSummary } from '../summary.js'
 
 const REFRESH_ANNOTATION = 'argocd.argoproj.io/refresh'
 
+/** How long to wait for the controller to finish a requested refresh. */
+export const REFRESH_TIMEOUT_MS = 60000
+
 /**
  * Trigger a refresh and wait until the controller has cleared the refresh
  * annotation, so managed-resources reflects the freshly reconciled state.
+ *
+ * @returns {Promise<boolean>} whether the refresh actually completed. A `false`
+ *   means the diff that follows is computed against *stale* state, which the
+ *   caller must not read as authoritative - see computeDiff.
  */
-async function refreshAndWait(client, app, refresh, { timeoutMs = 60000, intervalMs = 2000, log = core.info } = {}) {
+async function refreshAndWait(client, app, refresh, { timeoutMs = REFRESH_TIMEOUT_MS, intervalMs = 2000 } = {}) {
   await client.getApp(app, { refresh })
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const application = await client.getApp(app)
     const annotations = application.metadata?.annotations || {}
-    if (!annotations[REFRESH_ANNOTATION]) return
+    if (!annotations[REFRESH_ANNOTATION]) return true
     await sleep(intervalMs)
   }
-  log(`Refresh did not complete within ${Math.round(timeoutMs / 1000)}s; diffing current state anyway.`)
+  return false
 }
 
 /**
  * Refresh (optionally) and compute the live-vs-target diff for an application.
  * Reusable op shared by the `diff` and `deploy` commands.
  *
- * @returns {Promise<{hasDiff: boolean, resources: object[]}>}
+ * `refreshed` reports whether the target state the diff is based on is current.
+ * It is `false` only when a requested refresh did not finish in time, and it
+ * matters most when the diff comes back *empty*: "no diff" computed against
+ * stale state is indistinguishable from "nothing to do", and in `deploy` that
+ * is the difference between syncing the new image and silently not deploying
+ * at all. Callers that branch on `hasDiff` must check it.
+ *
+ * @returns {Promise<{hasDiff: boolean, resources: object[], refreshed: boolean}>}
  */
-export async function computeDiff(client, app, { refresh = 'normal', log = core.info } = {}) {
+export async function computeDiff(client, app, { refresh = 'normal', refreshTimeoutMs, log = core.info } = {}) {
+  let refreshed = true
   if (refresh && refresh !== 'false') {
     log(`Refreshing ${app} (${refresh})...`)
-    await refreshAndWait(client, app, refresh, { log })
+    refreshed = await refreshAndWait(client, app, refresh, { timeoutMs: refreshTimeoutMs })
+    if (!refreshed) {
+      core.warning(
+        `Refresh of ${app} did not complete within ${Math.round((refreshTimeoutMs || REFRESH_TIMEOUT_MS) / 1000)}s; ` +
+          'the diff below is computed against stale state and may under-report changes.'
+      )
+    }
   }
   const managed = await client.getManagedResources(app)
-  return diffManagedResources(managed.items || [])
+  return { ...diffManagedResources(managed.items || []), refreshed }
 }
 
 /**
@@ -51,8 +72,9 @@ export function logDiff(app, { hasDiff, resources }, { log = core.info, unified 
   log(`Found differences in ${changed.length} resource(s) for ${app}:`)
   for (const r of changed) {
     log(`  ${r.status.padEnd(8)} ${resourceId(r)}`)
-    const secret = r.kind === 'Secret'
+    const wholeResourceIsSecret = r.kind === 'Secret'
     for (const p of r.paths.slice(0, 25)) {
+      const secret = wholeResourceIsSecret || isSecretField(p)
       if (!unified) {
         log(`      ${p.type}: ${p.path}`)
       } else if (p.type === 'added') {

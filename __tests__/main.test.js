@@ -18,6 +18,8 @@ import * as core from '../__fixtures__/core.js'
 jest.unstable_mockModule('@actions/core', () => core)
 
 const { run } = await import('../src/main.js')
+const { computeDiff } = await import('../src/commands/diff.js')
+const { warnMalformedKinds } = await import('../src/commands/wait.js')
 
 const APP = 'app.stage.comments'
 
@@ -28,6 +30,8 @@ let interactions
 let appResponse // (name) => application object
 let managedResponse
 let appStatus // { [name]: httpStatus } -> make that app's endpoints fail
+let writtenSpecs // { [name]: spec } persisted by PUT /spec, so GET reflects it
+let dropWrites // { [name]: n } -> silently discard that app's next n spec writes
 
 const helmApp = (name) => ({
   metadata: { name, annotations: {} },
@@ -126,10 +130,20 @@ beforeAll(async () => {
             JSON.stringify({ message: appStatus[name] === 404 ? 'not found' : 'permission denied' })
           )
         }
-        if (req.method === 'GET' && sub === '') return send(appResponse(name))
+        // A write is visible to later reads, as it is on a real server -
+        // without that, nothing can test a read-after-write.
+        if (req.method === 'GET' && sub === '') {
+          const app = appResponse(name)
+          return send(writtenSpecs[name] ? { ...app, spec: writtenSpecs[name] } : app)
+        }
         if (req.method === 'PUT' && sub === '/spec') {
-          interactions.puts.push({ name, spec: JSON.parse(body) })
-          return send(JSON.parse(body))
+          const spec = JSON.parse(body)
+          interactions.puts.push({ name, spec })
+          // `dropWrites` models a concurrent run overwriting ours between our
+          // PUT and our read-back: the API accepts the write and it vanishes.
+          if (dropWrites[name] > 0) dropWrites[name] -= 1
+          else writtenSpecs[name] = spec
+          return send(spec)
         }
         if (req.method === 'GET' && sub === '/managed-resources') {
           return send(managedResponse)
@@ -175,6 +189,44 @@ beforeEach(() => {
   appResponse = helmApp
   managedResponse = { items: [] }
   appStatus = {}
+  writtenSpecs = {}
+  dropWrites = {}
+})
+
+describe('computeDiff refresh staleness', () => {
+  /** A client whose refresh annotation never clears, so the wait times out. */
+  const stuckRefresh = {
+    getApp: async () => ({ metadata: { annotations: { 'argocd.argoproj.io/refresh': 'normal' } } }),
+    getManagedResources: async () => ({ items: [] })
+  }
+
+  it('reports refreshed:false and warns when the refresh never lands', async () => {
+    core.warning.mockClear()
+    const result = await computeDiff(stuckRefresh, APP, { refreshTimeoutMs: 5, log: () => {} })
+    expect(result.refreshed).toBe(false)
+    expect(result.hasDiff).toBe(false) // and this "no diff" is exactly what must not be trusted
+    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/stale state/))
+  })
+
+  it('reports refreshed:true when the annotation clears', async () => {
+    const client = { getApp: async () => ({ metadata: {} }), getManagedResources: async () => ({ items: [] }) }
+    const result = await computeDiff(client, APP, { log: () => {} })
+    expect(result.refreshed).toBe(true)
+  })
+})
+
+describe('warnMalformedKinds', () => {
+  it('warns on anything that cannot be a Kubernetes Kind', () => {
+    core.warning.mockClear()
+    expect(warnMalformedKinds(['horizontalpodautoscaler', 'autoscaling:HorizontalPodAutoscaler'])).toHaveLength(2)
+    expect(core.warning).toHaveBeenCalledTimes(2)
+  })
+
+  it('stays quiet on a well-formed Kind and passes the list through', () => {
+    core.warning.mockClear()
+    expect(warnMalformedKinds(['HorizontalPodAutoscaler'])).toEqual(['HorizontalPodAutoscaler'])
+    expect(core.warning).not.toHaveBeenCalled()
+  })
 })
 
 /** Drive `core.getInput` from a plain map; unset inputs return ''. */
@@ -210,6 +262,29 @@ const diffItems = () => ({
 })
 
 describe('set', () => {
+  it('re-applies a spec update that a concurrent run overwrote', async () => {
+    // `PUT /spec` carries no resourceVersion, so a lost update cannot be
+    // rejected - only detected by reading our own write back.
+    dropWrites[APP] = 1
+    setInputs(baseInputs({ command: 'set', parameters: 'comments.release.refName=main' }))
+
+    await run()
+
+    expect(core.setFailed).not.toHaveBeenCalled()
+    expect(interactions.puts).toHaveLength(2) // clobbered once, then re-applied
+    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/overwritten by a concurrent change/))
+  })
+
+  it('gives up when every spec update is overwritten', async () => {
+    dropWrites[APP] = 99
+    setInputs(baseInputs({ command: 'set', parameters: 'comments.release.refName=main' }))
+
+    await run()
+
+    expect(core.setFailed).toHaveBeenCalledWith(expect.stringMatching(/did not stick after 3 attempts/))
+    expect(interactions.puts).toHaveLength(3)
+  })
+
   it('upserts helm parameters via PUT spec', async () => {
     setInputs(
       baseInputs({
@@ -1014,6 +1089,9 @@ describe('auth (oidc)', () => {
 
     expect(core.setFailed).not.toHaveBeenCalled()
     expect(core.getIDToken).toHaveBeenCalled()
+    // The exchanged token is minted at runtime, so the runner cannot know to
+    // redact it unless we register it.
+    expect(core.setSecret).toHaveBeenCalledWith('oidc-exchanged-token')
     expect(interactions.dexExchanges).toHaveLength(1)
     const exchange = interactions.dexExchanges[0]
     expect(exchange.body).toContain('subject_token=gh-id-token')
