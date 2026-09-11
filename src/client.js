@@ -19,12 +19,11 @@ const DEFAULT_RETRY_BASE_MS = 500
 const RETRY_CAP_MS = 5000
 
 /**
- * Gateway/overload statuses that mean the request almost certainly never reached
- * (or was rejected before) the ArgoCD backend, so they are safe to retry for any
- * method: 429 is refused up front, and 502/503 are a proxy with no healthy
- * upstream to hand it to.
+ * Statuses that mean the request never reached the ArgoCD backend, so they are
+ * safe to retry for any method: 429 is refused up front by the proxy, and 503 is
+ * a proxy with no healthy upstream to hand the request to at all.
  */
-const ALWAYS_RETRY_STATUS = new Set([429, 502, 503])
+const ALWAYS_RETRY_STATUS = new Set([429, 503])
 
 /**
  * Ambiguous statuses: the backend may well have received the request and acted
@@ -33,8 +32,16 @@ const ALWAYS_RETRY_STATUS = new Set([429, 502, 503])
  * means the upstream *did* take the request and was merely slow to answer -
  * retrying `POST /sync` on one can trigger a second sync operation. A 500 is
  * the same bet from the other direction: the handler ran and then failed.
+ *
+ * 502 belongs here rather than with 503, which reads alike but is not: an
+ * ingress returns 502 when it *had* an upstream, forwarded the request and the
+ * connection then failed - typically an upstream reset or an early close after
+ * the handler already ran. Re-sending `POST /sync` on one is how a deploy that
+ * is genuinely under way fails the job with ArgoCD's "another operation is
+ * already in progress" on the second attempt. The two authentication POSTs pass
+ * `idempotent: true` explicitly, so they keep retrying on a 502 as before.
  */
-const IDEMPOTENT_RETRY_STATUS = new Set([500, 504])
+const IDEMPOTENT_RETRY_STATUS = new Set([500, 502, 504])
 
 /** GET/PUT/DELETE are idempotent - safe to retry on a transport error too. */
 function isIdempotent(method) {

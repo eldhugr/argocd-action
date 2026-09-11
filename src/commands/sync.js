@@ -1,8 +1,8 @@
 import * as core from '@actions/core'
-import { parseBool, parseNumber } from '../config.js'
+import { parseBool } from '../config.js'
 import { parseList, parseResources } from '../util.js'
-import { readRolloutFailureOptions, waitForApp } from './wait.js'
-import { appLink, code, imagesCell, ok, statusCell, table, writeSummary } from '../summary.js'
+import { readRolloutFailureOptions, readTimeoutSeconds, waitForApp } from './wait.js'
+import { appLink, code, imagesCell, ok, statusCell, table, writeFailureSummary, writeSummary } from '../summary.js'
 
 // Re-exported for callers/tests that import it from here; it lives in util.js so
 // the wait command can use it too without a circular import.
@@ -128,54 +128,68 @@ export function readSyncOptions() {
 
 export async function run(client, app) {
   const body = buildSyncBody(readSyncOptions())
-  // Snapshot the operation ArgoCD reports before triggering ours, so the wait
-  // can tell a fresh failure from history (waitForApp's priorOperation). A
-  // dry run produces nothing to wait for, so it needs no snapshot.
-  const priorOperation = body.dryRun ? undefined : (await client.getApp(app)).status?.operationState
-  core.info(`Syncing ${app}...`)
-  await client.sync(app, body)
+  const timeoutSeconds = readTimeoutSeconds()
+  // Wrapped so a failed sync leaves a summary block too - the POST being
+  // rejected as much as the wait timing out. A step whose summary is empty
+  // exactly when it failed is the one you most wanted it for.
+  try {
+    // Snapshot the operation ArgoCD reports before triggering ours, so the wait
+    // can tell a fresh failure from history (waitForApp's priorOperation). A
+    // dry run produces nothing to wait for, so it needs no snapshot.
+    const priorOperation = body.dryRun ? undefined : (await client.getApp(app)).status?.operationState
+    core.info(`Syncing ${app}...`)
+    await client.sync(app, body)
 
-  // A dry-run never produces an operation to wait for.
-  if (body.dryRun) {
-    core.info(`Dry-run sync requested for ${app}; not waiting.`)
+    // A dry-run never produces an operation to wait for.
+    if (body.dryRun) {
+      core.info(`Dry-run sync requested for ${app}; not waiting.`)
+      await writeSummary('ArgoCD Sync', [
+        `**Dry-run sync previewed for ${appLink(app, client)}; cluster unchanged.**`
+      ])
+      return
+    }
+
+    // A selective sync (`resources`) only touches the listed resources, so the
+    // wait is scoped to them as well - like `argocd app sync --resource`, an
+    // unrelated resource that is legitimately OutOfSync must not hold it up.
+    const status = await waitForApp(client, app, {
+      timeoutSeconds,
+      forSync: parseBool(core.getInput('wait-for-sync'), true),
+      forHealth: parseBool(core.getInput('wait-for-health'), true),
+      forOperation: parseBool(core.getInput('wait-for-operation'), true),
+      ...readRolloutFailureOptions({ timeoutSeconds }),
+      resources: body.resources || [],
+      priorOperation,
+      refresh: 'normal'
+    })
+    core.setOutput('sync-status', status.syncStatus)
+    core.setOutput('health-status', status.healthStatus)
+    core.setOutput('revision', status.revision)
+
+    const scoped = status.scope ? ` (${status.scope.resources.length} selected resource(s))` : ''
     await writeSummary('ArgoCD Sync', [
-      `**Dry-run sync previewed for ${appLink(app, client)}; cluster unchanged.**`
-    ])
-    return
-  }
-
-  // A selective sync (`resources`) only touches the listed resources, so the
-  // wait is scoped to them as well - like `argocd app sync --resource`, an
-  // unrelated resource that is legitimately OutOfSync must not hold it up.
-  const status = await waitForApp(client, app, {
-    timeoutSeconds: parseNumber(core.getInput('timeout'), 600),
-    forSync: parseBool(core.getInput('wait-for-sync'), true),
-    forHealth: parseBool(core.getInput('wait-for-health'), true),
-    forOperation: parseBool(core.getInput('wait-for-operation'), true),
-    ...readRolloutFailureOptions(),
-    resources: body.resources || [],
-    priorOperation,
-    refresh: 'normal'
-  })
-  core.setOutput('sync-status', status.syncStatus)
-  core.setOutput('health-status', status.healthStatus)
-  core.setOutput('revision', status.revision)
-
-  const scoped = status.scope ? ` (${status.scope.resources.length} selected resource(s))` : ''
-  await writeSummary('ArgoCD Sync', [
-    `**${code(app)} synced${scoped}.**`,
-    '',
-    table(
-      ['Application', 'Result', 'Sync', 'Health', 'Details'],
-      [
+      `**${code(app)} synced${scoped}.**`,
+      '',
+      table(
+        ['Application', 'Result', 'Sync', 'Health', 'Details'],
         [
-          appLink(app, client),
-          ok('Synced'),
-          statusCell(status.syncStatus, status.scope?.syncStatus),
-          statusCell(status.healthStatus, status.scope?.healthStatus),
-          imagesCell(status.images)
+          [
+            appLink(app, client),
+            ok('Synced'),
+            statusCell(status.syncStatus, status.scope?.syncStatus),
+            statusCell(status.healthStatus, status.scope?.healthStatus),
+            imagesCell(status.images)
+          ]
         ]
-      ]
-    )
-  ])
+      )
+    ])
+  } catch (err) {
+    await writeFailureSummary('ArgoCD Sync', {
+      app,
+      client,
+      headline: `**${code(app)} was not synced.**`,
+      reason: err instanceof Error ? err.message : String(err)
+    })
+    throw err
+  }
 }

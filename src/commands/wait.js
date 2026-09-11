@@ -1,7 +1,7 @@
 import * as core from '@actions/core'
 import { parseBool, parseNumber } from '../config.js'
 import { matchesResource, parseList, parseResources, resourceId, sleep, worstHealth } from '../util.js'
-import { appLink, code, escapeCell, fail, imagesCell, ok, statusCell, table, writeSummary } from '../summary.js'
+import { appLink, code, imagesCell, ok, statusCell, table, writeFailureSummary, writeSummary } from '../summary.js'
 
 /**
  * Aggregate the sync/health of the `status.resources` entries a wait is scoped
@@ -498,11 +498,16 @@ export async function waitForApp(client, app, {
     // just skips the check this poll. The per-pod counter debounces blips. For a
     // scoped wait "Healthy" means the selected resources are, and only their
     // Pods are inspected.
+    // `Date.now() < deadline`: out of budget, the timeout below fires on this
+    // same iteration, so a tree fetch here could only delay reporting it - by up
+    // to the client's own timeout and retries, since this call is not covered by
+    // the wait's deadline.
     if (
       failOnRolloutFailure &&
       forHealth &&
       !ev.operationPending &&
       ev.effectiveHealth !== 'Healthy' &&
+      Date.now() < deadline &&
       Date.now() - lastPodCheck >= podCheckIntervalMs
     ) {
       lastPodCheck = Date.now()
@@ -537,7 +542,17 @@ export async function waitForApp(client, app, {
       throw new Error(`Timed out after ${timeoutSeconds}s waiting for ${app} (${ev.reasons.join(', ')})${extra}.`)
     }
 
-    await sleep(intervalMs)
+    // Never sleep past the deadline: a full `intervalMs` on top of a poll that
+    // landed just short of it pushes the reported timeout that much beyond the
+    // `timeout` the caller asked for, for no extra observation. The loop still
+    // gets one last poll right at the deadline, which is what makes the final
+    // check a real check rather than a formality.
+    //
+    // What remains uncovered is a single in-flight request: `timeout` bounds the
+    // polling, not the HTTP call in progress when it expires, so the overshoot
+    // is one getApp - its own timeout and retries - rather than one of those per
+    // call per poll plus a whole interval.
+    await sleep(Math.min(intervalMs, deadline - Date.now()))
   }
 }
 
@@ -564,11 +579,22 @@ export function warnMalformedKinds(kinds) {
 }
 
 /**
+ * The `timeout` input, read in one place so every command spells it the same
+ * way - including the `name`, without which a malformed value warns "Ignoring
+ * input value" and leaves you guessing which of the two seconds-valued inputs
+ * it meant. Callers read it once and pass the result to
+ * readRolloutFailureOptions rather than letting it be parsed twice.
+ */
+export function readTimeoutSeconds() {
+  return parseNumber(core.getInput('timeout'), 600, { name: 'timeout' })
+}
+
+/**
  * The rollout fail-fast inputs - the switch and the two knobs that tune it -
  * read in one place so `wait`, `sync`, `deploy` and `rollback` cannot drift
- * apart on them.
+ * apart on them. `timeoutSeconds` is the caller's already-parsed `timeout`.
  */
-export function readRolloutFailureOptions() {
+export function readRolloutFailureOptions({ timeoutSeconds } = {}) {
   const failOnRolloutFailure = parseBool(core.getInput('fail-on-rollout-failure'), true)
   // allowZero: 0 is a real choice here - it restores the old "abort on the
   // second consecutive Degraded poll" behaviour - not a typo to correct.
@@ -586,11 +612,16 @@ export function readRolloutFailureOptions() {
   // both come due. Checked here rather than in waitForApp because it is a
   // property of the inputs, read once, not of each application - a parallel
   // deploy of eight would otherwise warn eight times about one setting.
+  // Taken from the caller, which has already read it for its own `timeoutSeconds`.
+  // Re-reading it here would run parseNumber over the same input a second time,
+  // and a malformed `timeout` warns once per parse - so `timeout: 10m` used to
+  // produce two identical warnings per run for one mistake.
+  const timeout = timeoutSeconds ?? readTimeoutSeconds()
   if (failOnRolloutFailure && parseBool(core.getInput('wait-for-health'), true) && degradedGraceMs > 0 &&
-      degradedGraceMs > parseNumber(core.getInput('timeout'), 600) * 1000) {
+      degradedGraceMs > timeout * 1000) {
     core.warning(
       `degraded-grace (${Math.round(degradedGraceMs / 1000)}s) exceeds timeout ` +
-        `(${parseNumber(core.getInput('timeout'), 600)}s), so the Degraded fail-fast can never fire - the wait ` +
+        `(${timeout}s), so the Degraded fail-fast can never fire - the wait ` +
         'will time out instead. Lower degraded-grace or raise timeout.'
     )
   }
@@ -602,21 +633,26 @@ export function readRolloutFailureOptions() {
 }
 
 export async function run(client, app) {
+  const timeoutSeconds = readTimeoutSeconds()
+  // The most recent poll, so the outputs can report the last observed state even
+  // when the wait ends in a failure. Recorded here and written once in the
+  // `finally` below rather than set from every poll: a 600s wait polls ~200
+  // times, and GITHUB_OUTPUT is append-only, so writing there per poll appended
+  // ~600 entries for three values GitHub only ever reads the last of.
+  let last
   try {
     // `resources` scopes a standalone wait the same way it scopes a sync, so a
     // `wait` step after a selective sync (or a restart) tracks just those.
     const status = await waitForApp(client, app, {
-      timeoutSeconds: parseNumber(core.getInput('timeout'), 600),
+      timeoutSeconds,
       forSync: parseBool(core.getInput('wait-for-sync'), true),
       forHealth: parseBool(core.getInput('wait-for-health'), true),
       forOperation: parseBool(core.getInput('wait-for-operation'), true),
-      ...readRolloutFailureOptions(),
+      ...readRolloutFailureOptions({ timeoutSeconds }),
       resources: parseResources(core.getInput('resources')),
       refresh: core.getInput('refresh'),
       onPoll: (s) => {
-        core.setOutput('sync-status', s.syncStatus)
-        core.setOutput('health-status', s.healthStatus)
-        core.setOutput('revision', s.revision)
+        last = s
       }
     })
     const sync = statusCell(status.syncStatus, status.scope?.syncStatus)
@@ -633,15 +669,19 @@ export async function run(client, app) {
       )
     ])
   } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err)
-    await writeSummary('ArgoCD Wait', [
-      `**${code(app)} did not reach the desired state.**`,
-      '',
-      table(
-        ['Application', 'Result', 'Sync', 'Health', 'Details'],
-        [[appLink(app, client), fail('Not ready'), '', '', escapeCell(reason)]]
-      )
-    ])
+    await writeFailureSummary('ArgoCD Wait', {
+      app,
+      client,
+      headline: `**${code(app)} did not reach the desired state.**`,
+      label: 'Not ready',
+      reason: err instanceof Error ? err.message : String(err)
+    })
     throw err
+  } finally {
+    if (last) {
+      core.setOutput('sync-status', last.syncStatus)
+      core.setOutput('health-status', last.healthStatus)
+      core.setOutput('revision', last.revision)
+    }
   }
 }

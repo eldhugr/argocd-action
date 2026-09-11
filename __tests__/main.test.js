@@ -272,7 +272,7 @@ describe('set', () => {
 
     expect(core.setFailed).not.toHaveBeenCalled()
     expect(interactions.puts).toHaveLength(2) // clobbered once, then re-applied
-    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/overwritten by a concurrent change/))
+    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/did not read back; retrying in \d+ms/))
   })
 
   it('gives up when every spec update is overwritten', async () => {
@@ -281,7 +281,7 @@ describe('set', () => {
 
     await run()
 
-    expect(core.setFailed).toHaveBeenCalledWith(expect.stringMatching(/did not stick after 3 attempts/))
+    expect(core.setFailed).toHaveBeenCalledWith(expect.stringMatching(/did not read back after 3 attempts/))
     expect(interactions.puts).toHaveLength(3)
   })
 
@@ -344,6 +344,59 @@ describe('set', () => {
       'nginx=nginx:1.21',
       'busybox=busybox:1.36'
     ])
+  })
+})
+
+/**
+ * `deploy`'s step 1 is `set`, but it forwarded only `parameters` - so a deploy
+ * given `kustomize-images` (the natural way to ship a Kustomize app) wrote no
+ * spec at all and went on to sync the unchanged one.
+ */
+describe('deploy applies the same spec inputs as set', () => {
+  it('applies kustomize-images before diffing and syncing', async () => {
+    appResponse = (name) => ({
+      metadata: { name, annotations: {} },
+      spec: { source: { repoURL: 'x', kustomize: { images: ['nginx=nginx:1.20'] } } },
+      status: helmApp(name).status
+    })
+    managedResponse = diffItems()
+    setInputs(
+      baseInputs({ command: 'deploy', refresh: 'false', timeout: '30', 'kustomize-images': 'nginx=nginx:1.21' })
+    )
+
+    await run()
+
+    expect(core.setFailed).not.toHaveBeenCalled()
+    expect(interactions.puts).toHaveLength(1)
+    expect(interactions.puts[0].spec.source.kustomize.images).toEqual(['nginx=nginx:1.21'])
+    expect(interactions.syncs).toHaveLength(1)
+  })
+
+  it('applies unset-parameters', async () => {
+    managedResponse = diffItems()
+    setInputs(
+      baseInputs({ command: 'deploy', refresh: 'false', timeout: '30', 'unset-parameters': 'comments.release.refName' })
+    )
+
+    await run()
+
+    expect(core.setFailed).not.toHaveBeenCalled()
+    expect(interactions.puts[0].spec.source.helm.parameters).not.toContainEqual(
+      expect.objectContaining({ name: 'comments.release.refName' })
+    )
+  })
+
+  it('writes no spec at all when none of the three is given', async () => {
+    // setParameters throws on an empty change set; for `deploy` that case is
+    // just "no spec change, only a sync" and must not reach it.
+    managedResponse = diffItems()
+    setInputs(baseInputs({ command: 'deploy', refresh: 'false', timeout: '30' }))
+
+    await run()
+
+    expect(core.setFailed).not.toHaveBeenCalled()
+    expect(interactions.puts).toHaveLength(0)
+    expect(interactions.syncs).toHaveLength(1)
   })
 })
 
@@ -447,6 +500,133 @@ describe('wait', () => {
     const summary = core.summary.addRaw.mock.calls.map((c) => c[0]).join('\n')
     expect(summary).toContain('2 selected resource(s) of `app.stage.comments` are Synced and Healthy')
     expect(summary).toContain('| ✓ Ready | Synced (app OutOfSync) | Healthy |')
+  })
+
+  it('writes each status output once rather than once per poll', async () => {
+    // GITHUB_OUTPUT is append-only, so setting three values on every poll of a
+    // 600s wait appended ~600 entries GitHub only ever reads the last of.
+    appResponse = driftedApp
+    setInputs(baseInputs({ command: 'wait', timeout: '1', refresh: 'false', 'wait-for-health': 'false' }))
+
+    await run()
+
+    const names = core.setOutput.mock.calls.map(([n]) => n)
+    expect(names.filter((n) => n === 'sync-status')).toHaveLength(1)
+    expect(names.filter((n) => n === 'revision')).toHaveLength(1)
+  })
+
+  it('still reports the last observed status when the wait fails', async () => {
+    // The reason the outputs were written from every poll in the first place;
+    // the `finally` has to keep that working.
+    appResponse = driftedApp
+    setInputs(baseInputs({ command: 'wait', timeout: '0.05', refresh: 'false' }))
+
+    await run()
+
+    expect(core.setFailed).toHaveBeenCalledWith(expect.stringMatching(/Timed out/))
+    expect(core.setOutput).toHaveBeenCalledWith('sync-status', 'OutOfSync')
+    const summary = core.summary.addRaw.mock.calls.map((c) => c[0]).join('\n')
+    expect(summary).toContain('did not reach the desired state')
+    expect(summary).toContain('✗ Not ready')
+  })
+})
+
+/**
+ * A failing step is the one whose summary gets read, and `sync`/`rollback` used
+ * to write none at all - only `wait` and `deploy` did.
+ */
+describe('failure step summaries', () => {
+  const summaryText = () => core.summary.addRaw.mock.calls.map((c) => c[0]).join('\n')
+
+  it('writes a summary block when the sync request itself is rejected', async () => {
+    appStatus[APP] = 403
+    setInputs(baseInputs({ command: 'sync', timeout: '30' }))
+
+    await run()
+
+    expect(core.setFailed).toHaveBeenCalled()
+    expect(summaryText()).toContain('### ArgoCD Sync')
+    expect(summaryText()).toContain('was not synced')
+    expect(summaryText()).toContain('✗ Failed')
+    expect(summaryText()).toContain('permission denied')
+  })
+
+  it('writes a summary block when the sync succeeds but the wait fails', async () => {
+    appResponse = (name) => {
+      const a = helmApp(name)
+      a.status.sync.status = 'OutOfSync'
+      return a
+    }
+    setInputs(baseInputs({ command: 'sync', timeout: '0.05' }))
+
+    await run()
+
+    expect(interactions.syncs).toHaveLength(1)
+    expect(summaryText()).toContain('was not synced')
+    expect(summaryText()).toContain('Timed out')
+  })
+
+  it('writes a summary block when there is no history to roll back to', async () => {
+    appResponse = (name) => {
+      const a = helmApp(name)
+      a.status.history = []
+      return a
+    }
+    setInputs(baseInputs({ command: 'rollback', timeout: '30' }))
+
+    await run()
+
+    expect(core.setFailed).toHaveBeenCalledWith(expect.stringMatching(/no deployment history/i))
+    expect(summaryText()).toContain('### ArgoCD Rollback')
+    expect(summaryText()).toContain('was not rolled back')
+    expect(summaryText()).toContain('✗ Failed')
+  })
+
+  it('leaves the success summary alone when nothing fails', async () => {
+    setInputs(baseInputs({ command: 'sync', timeout: '30' }))
+
+    await run()
+
+    expect(summaryText()).toContain('synced')
+    expect(summaryText()).not.toContain('was not synced')
+  })
+})
+
+/**
+ * `timeout` is read by the command and again by readRolloutFailureOptions; a
+ * malformed value warned once per parse, unnamed, so one mistake produced two
+ * copies of "Ignoring input value" with no clue which input was meant.
+ */
+describe('malformed timeout', () => {
+  const parseWarnings = () =>
+    core.warning.mock.calls.map(([m]) => m).filter((m) => /Ignoring/.test(m))
+
+  it('warns once, naming the input', async () => {
+    setInputs(baseInputs({ command: 'wait', timeout: '10m', refresh: 'false' }))
+
+    await run()
+
+    expect(parseWarnings()).toHaveLength(1)
+    expect(parseWarnings()[0]).toContain('`timeout`')
+  })
+
+  it('warns once for a deploy too, which reads it in two places', async () => {
+    managedResponse = sameItems()
+    setInputs(baseInputs({ command: 'deploy', timeout: '10m', refresh: 'false' }))
+
+    await run()
+
+    expect(parseWarnings()).toHaveLength(1)
+    expect(parseWarnings()[0]).toContain('`timeout`')
+  })
+
+  it('still names `degraded-grace` separately', async () => {
+    setInputs(baseInputs({ command: 'wait', timeout: '30', 'degraded-grace': '90s', refresh: 'false' }))
+
+    await run()
+
+    expect(parseWarnings()).toHaveLength(1)
+    expect(parseWarnings()[0]).toContain('`degraded-grace`')
   })
 })
 

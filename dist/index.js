@@ -29783,12 +29783,11 @@ const DEFAULT_RETRY_BASE_MS = 500;
 const RETRY_CAP_MS = 5000;
 
 /**
- * Gateway/overload statuses that mean the request almost certainly never reached
- * (or was rejected before) the ArgoCD backend, so they are safe to retry for any
- * method: 429 is refused up front, and 502/503 are a proxy with no healthy
- * upstream to hand it to.
+ * Statuses that mean the request never reached the ArgoCD backend, so they are
+ * safe to retry for any method: 429 is refused up front by the proxy, and 503 is
+ * a proxy with no healthy upstream to hand the request to at all.
  */
-const ALWAYS_RETRY_STATUS = new Set([429, 502, 503]);
+const ALWAYS_RETRY_STATUS = new Set([429, 503]);
 
 /**
  * Ambiguous statuses: the backend may well have received the request and acted
@@ -29797,8 +29796,16 @@ const ALWAYS_RETRY_STATUS = new Set([429, 502, 503]);
  * means the upstream *did* take the request and was merely slow to answer -
  * retrying `POST /sync` on one can trigger a second sync operation. A 500 is
  * the same bet from the other direction: the handler ran and then failed.
+ *
+ * 502 belongs here rather than with 503, which reads alike but is not: an
+ * ingress returns 502 when it *had* an upstream, forwarded the request and the
+ * connection then failed - typically an upstream reset or an early close after
+ * the handler already ran. Re-sending `POST /sync` on one is how a deploy that
+ * is genuinely under way fails the job with ArgoCD's "another operation is
+ * already in progress" on the second attempt. The two authentication POSTs pass
+ * `idempotent: true` explicitly, so they keep retrying on a 502 as before.
  */
-const IDEMPOTENT_RETRY_STATUS = new Set([500, 504]);
+const IDEMPOTENT_RETRY_STATUS = new Set([500, 502, 504]);
 
 /** GET/PUT/DELETE are idempotent - safe to retry on a transport error too. */
 function isIdempotent(method) {
@@ -30259,6 +30266,27 @@ function table(headers, rows) {
 const MAX_SUMMARY_BYTES = 800 * 1024;
 
 /**
+ * The step-summary block for a single-application command that failed, in the
+ * same five columns the success blocks use so a job summary reads the same way
+ * whichever direction the step went. One spelling shared by `wait`, `sync` and
+ * `rollback`: the failing run is exactly the one whose summary gets read, and
+ * three hand-rolled copies of this table is how one of them ends up missing.
+ *
+ * @param {string} title   section heading, e.g. "ArgoCD Sync"
+ * @param {object} opts    app, client, headline, Result-column label, reason
+ */
+async function writeFailureSummary(title, { app, client, headline, label = 'Failed', reason }) {
+  await writeSummary(title, [
+    headline,
+    '',
+    table(
+      ['Application', 'Result', 'Sync', 'Health', 'Details'],
+      [[appLink(app, client), fail(label), '', '', escapeCell(reason)]]
+    )
+  ]);
+}
+
+/**
  * Append a self-contained summary block to the GitHub step summary, followed by
  * a horizontal rule so several action steps in one job stay visually separated.
  * Best-effort: never throws (the step summary is unavailable when run locally),
@@ -30426,8 +30454,20 @@ function changesApplied(source, { params = [], unset = [], images = [] }) {
   )
 }
 
-/** How many times to re-apply a spec update that a concurrent write clobbered. */
+/** How many times to re-apply a spec update that did not read back. */
 const MAX_SPEC_ATTEMPTS = 3;
+
+/**
+ * Base delay before re-reading a spec that did not stick, doubled per attempt.
+ *
+ * Not a courtesy pause: ArgoCD serves `Get` from an informer cache, so a read
+ * issued immediately after our own `PUT` can legitimately still show the
+ * pre-write spec. With no delay all three attempts land inside a few hundred
+ * milliseconds, all three see the same lagging snapshot, and the deploy fails
+ * blaming a concurrent writer that does not exist. Backing off lets the cache
+ * catch up, which is what separates a lagging read from a real conflict.
+ */
+const SPEC_RETRY_BASE_MS = 500;
 
 /**
  * Apply Helm parameters to an application's source and persist the spec.
@@ -30440,7 +30480,7 @@ const MAX_SPEC_ATTEMPTS = 3;
  * run's version and reports success. Reading the spec back catches that, and
  * re-applying converges: each attempt rebases on whatever is now current.
  */
-async function setParameters(client, app, { parameters, unsetParameters, kustomizeImages, sourceName, sourcePosition, log = info } = {}) {
+async function setParameters(client, app, { parameters, unsetParameters, kustomizeImages, sourceName, sourcePosition, log = info, retryBaseMs = SPEC_RETRY_BASE_MS } = {}) {
   const params = toParams(parameters);
   const unset = parseList(unsetParameters);
   const images = parseList(kustomizeImages);
@@ -30478,13 +30518,18 @@ async function setParameters(client, app, { parameters, unsetParameters, kustomi
 
     if (attempt >= MAX_SPEC_ATTEMPTS) {
       throw new Error(
-        `Spec update for ${app} did not stick after ${MAX_SPEC_ATTEMPTS} attempts - ` +
-          'another run is updating the same application concurrently.'
+        `Spec update for ${app} did not read back after ${MAX_SPEC_ATTEMPTS} attempts - ` +
+          'another run is most likely updating the same application concurrently.'
       )
     }
+    // "did not read back", not "was overwritten": at this point the two are
+    // indistinguishable from here, and the backoff below exists precisely
+    // because the innocent one (a lagging read) is real - see SPEC_RETRY_BASE_MS.
+    const delay = retryBaseMs * 2 ** (attempt - 1);
     warning(
-      `Spec update for ${app} was overwritten by a concurrent change; retrying (${attempt}/${MAX_SPEC_ATTEMPTS}).`
+      `Spec update for ${app} did not read back; retrying in ${delay}ms (${attempt}/${MAX_SPEC_ATTEMPTS}).`
     );
+    await sleep(delay);
   }
 
   for (const { name, value } of params) {
@@ -31470,11 +31515,16 @@ async function waitForApp(client, app, {
     // just skips the check this poll. The per-pod counter debounces blips. For a
     // scoped wait "Healthy" means the selected resources are, and only their
     // Pods are inspected.
+    // `Date.now() < deadline`: out of budget, the timeout below fires on this
+    // same iteration, so a tree fetch here could only delay reporting it - by up
+    // to the client's own timeout and retries, since this call is not covered by
+    // the wait's deadline.
     if (
       failOnRolloutFailure &&
       forHealth &&
       !ev.operationPending &&
       ev.effectiveHealth !== 'Healthy' &&
+      Date.now() < deadline &&
       Date.now() - lastPodCheck >= podCheckIntervalMs
     ) {
       lastPodCheck = Date.now();
@@ -31509,7 +31559,17 @@ async function waitForApp(client, app, {
       throw new Error(`Timed out after ${timeoutSeconds}s waiting for ${app} (${ev.reasons.join(', ')})${extra}.`)
     }
 
-    await sleep(intervalMs);
+    // Never sleep past the deadline: a full `intervalMs` on top of a poll that
+    // landed just short of it pushes the reported timeout that much beyond the
+    // `timeout` the caller asked for, for no extra observation. The loop still
+    // gets one last poll right at the deadline, which is what makes the final
+    // check a real check rather than a formality.
+    //
+    // What remains uncovered is a single in-flight request: `timeout` bounds the
+    // polling, not the HTTP call in progress when it expires, so the overshoot
+    // is one getApp - its own timeout and retries - rather than one of those per
+    // call per poll plus a whole interval.
+    await sleep(Math.min(intervalMs, deadline - Date.now()));
   }
 }
 
@@ -31536,11 +31596,22 @@ function warnMalformedKinds(kinds) {
 }
 
 /**
+ * The `timeout` input, read in one place so every command spells it the same
+ * way - including the `name`, without which a malformed value warns "Ignoring
+ * input value" and leaves you guessing which of the two seconds-valued inputs
+ * it meant. Callers read it once and pass the result to
+ * readRolloutFailureOptions rather than letting it be parsed twice.
+ */
+function readTimeoutSeconds() {
+  return parseNumber(getInput('timeout'), 600, { name: 'timeout' })
+}
+
+/**
  * The rollout fail-fast inputs - the switch and the two knobs that tune it -
  * read in one place so `wait`, `sync`, `deploy` and `rollback` cannot drift
- * apart on them.
+ * apart on them. `timeoutSeconds` is the caller's already-parsed `timeout`.
  */
-function readRolloutFailureOptions() {
+function readRolloutFailureOptions({ timeoutSeconds } = {}) {
   const failOnRolloutFailure = parseBool(getInput('fail-on-rollout-failure'), true);
   // allowZero: 0 is a real choice here - it restores the old "abort on the
   // second consecutive Degraded poll" behaviour - not a typo to correct.
@@ -31558,11 +31629,16 @@ function readRolloutFailureOptions() {
   // both come due. Checked here rather than in waitForApp because it is a
   // property of the inputs, read once, not of each application - a parallel
   // deploy of eight would otherwise warn eight times about one setting.
+  // Taken from the caller, which has already read it for its own `timeoutSeconds`.
+  // Re-reading it here would run parseNumber over the same input a second time,
+  // and a malformed `timeout` warns once per parse - so `timeout: 10m` used to
+  // produce two identical warnings per run for one mistake.
+  const timeout = timeoutSeconds ?? readTimeoutSeconds();
   if (failOnRolloutFailure && parseBool(getInput('wait-for-health'), true) && degradedGraceMs > 0 &&
-      degradedGraceMs > parseNumber(getInput('timeout'), 600) * 1000) {
+      degradedGraceMs > timeout * 1000) {
     warning(
       `degraded-grace (${Math.round(degradedGraceMs / 1000)}s) exceeds timeout ` +
-        `(${parseNumber(getInput('timeout'), 600)}s), so the Degraded fail-fast can never fire - the wait ` +
+        `(${timeout}s), so the Degraded fail-fast can never fire - the wait ` +
         'will time out instead. Lower degraded-grace or raise timeout.'
     );
   }
@@ -31574,21 +31650,26 @@ function readRolloutFailureOptions() {
 }
 
 async function run$7(client, app) {
+  const timeoutSeconds = readTimeoutSeconds();
+  // The most recent poll, so the outputs can report the last observed state even
+  // when the wait ends in a failure. Recorded here and written once in the
+  // `finally` below rather than set from every poll: a 600s wait polls ~200
+  // times, and GITHUB_OUTPUT is append-only, so writing there per poll appended
+  // ~600 entries for three values GitHub only ever reads the last of.
+  let last;
   try {
     // `resources` scopes a standalone wait the same way it scopes a sync, so a
     // `wait` step after a selective sync (or a restart) tracks just those.
     const status = await waitForApp(client, app, {
-      timeoutSeconds: parseNumber(getInput('timeout'), 600),
+      timeoutSeconds,
       forSync: parseBool(getInput('wait-for-sync'), true),
       forHealth: parseBool(getInput('wait-for-health'), true),
       forOperation: parseBool(getInput('wait-for-operation'), true),
-      ...readRolloutFailureOptions(),
+      ...readRolloutFailureOptions({ timeoutSeconds }),
       resources: parseResources(getInput('resources')),
       refresh: getInput('refresh'),
       onPoll: (s) => {
-        setOutput('sync-status', s.syncStatus);
-        setOutput('health-status', s.healthStatus);
-        setOutput('revision', s.revision);
+        last = s;
       }
     });
     const sync = statusCell(status.syncStatus, status.scope?.syncStatus);
@@ -31605,16 +31686,20 @@ async function run$7(client, app) {
       )
     ]);
   } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    await writeSummary('ArgoCD Wait', [
-      `**${code(app)} did not reach the desired state.**`,
-      '',
-      table(
-        ['Application', 'Result', 'Sync', 'Health', 'Details'],
-        [[appLink(app, client), fail('Not ready'), '', '', escapeCell(reason)]]
-      )
-    ]);
+    await writeFailureSummary('ArgoCD Wait', {
+      app,
+      client,
+      headline: `**${code(app)} did not reach the desired state.**`,
+      label: 'Not ready',
+      reason: err instanceof Error ? err.message : String(err)
+    });
     throw err
+  } finally {
+    if (last) {
+      setOutput('sync-status', last.syncStatus);
+      setOutput('health-status', last.healthStatus);
+      setOutput('revision', last.revision);
+    }
   }
 }
 
@@ -31772,56 +31857,70 @@ function readSyncOptions() {
 
 async function run$6(client, app) {
   const body = buildSyncBody(readSyncOptions());
-  // Snapshot the operation ArgoCD reports before triggering ours, so the wait
-  // can tell a fresh failure from history (waitForApp's priorOperation). A
-  // dry run produces nothing to wait for, so it needs no snapshot.
-  const priorOperation = body.dryRun ? undefined : (await client.getApp(app)).status?.operationState;
-  info(`Syncing ${app}...`);
-  await client.sync(app, body);
+  const timeoutSeconds = readTimeoutSeconds();
+  // Wrapped so a failed sync leaves a summary block too - the POST being
+  // rejected as much as the wait timing out. A step whose summary is empty
+  // exactly when it failed is the one you most wanted it for.
+  try {
+    // Snapshot the operation ArgoCD reports before triggering ours, so the wait
+    // can tell a fresh failure from history (waitForApp's priorOperation). A
+    // dry run produces nothing to wait for, so it needs no snapshot.
+    const priorOperation = body.dryRun ? undefined : (await client.getApp(app)).status?.operationState;
+    info(`Syncing ${app}...`);
+    await client.sync(app, body);
 
-  // A dry-run never produces an operation to wait for.
-  if (body.dryRun) {
-    info(`Dry-run sync requested for ${app}; not waiting.`);
+    // A dry-run never produces an operation to wait for.
+    if (body.dryRun) {
+      info(`Dry-run sync requested for ${app}; not waiting.`);
+      await writeSummary('ArgoCD Sync', [
+        `**Dry-run sync previewed for ${appLink(app, client)}; cluster unchanged.**`
+      ]);
+      return
+    }
+
+    // A selective sync (`resources`) only touches the listed resources, so the
+    // wait is scoped to them as well - like `argocd app sync --resource`, an
+    // unrelated resource that is legitimately OutOfSync must not hold it up.
+    const status = await waitForApp(client, app, {
+      timeoutSeconds,
+      forSync: parseBool(getInput('wait-for-sync'), true),
+      forHealth: parseBool(getInput('wait-for-health'), true),
+      forOperation: parseBool(getInput('wait-for-operation'), true),
+      ...readRolloutFailureOptions({ timeoutSeconds }),
+      resources: body.resources || [],
+      priorOperation,
+      refresh: 'normal'
+    });
+    setOutput('sync-status', status.syncStatus);
+    setOutput('health-status', status.healthStatus);
+    setOutput('revision', status.revision);
+
+    const scoped = status.scope ? ` (${status.scope.resources.length} selected resource(s))` : '';
     await writeSummary('ArgoCD Sync', [
-      `**Dry-run sync previewed for ${appLink(app, client)}; cluster unchanged.**`
-    ]);
-    return
-  }
-
-  // A selective sync (`resources`) only touches the listed resources, so the
-  // wait is scoped to them as well - like `argocd app sync --resource`, an
-  // unrelated resource that is legitimately OutOfSync must not hold it up.
-  const status = await waitForApp(client, app, {
-    timeoutSeconds: parseNumber(getInput('timeout'), 600),
-    forSync: parseBool(getInput('wait-for-sync'), true),
-    forHealth: parseBool(getInput('wait-for-health'), true),
-    forOperation: parseBool(getInput('wait-for-operation'), true),
-    ...readRolloutFailureOptions(),
-    resources: body.resources || [],
-    priorOperation,
-    refresh: 'normal'
-  });
-  setOutput('sync-status', status.syncStatus);
-  setOutput('health-status', status.healthStatus);
-  setOutput('revision', status.revision);
-
-  const scoped = status.scope ? ` (${status.scope.resources.length} selected resource(s))` : '';
-  await writeSummary('ArgoCD Sync', [
-    `**${code(app)} synced${scoped}.**`,
-    '',
-    table(
-      ['Application', 'Result', 'Sync', 'Health', 'Details'],
-      [
+      `**${code(app)} synced${scoped}.**`,
+      '',
+      table(
+        ['Application', 'Result', 'Sync', 'Health', 'Details'],
         [
-          appLink(app, client),
-          ok('Synced'),
-          statusCell(status.syncStatus, status.scope?.syncStatus),
-          statusCell(status.healthStatus, status.scope?.healthStatus),
-          imagesCell(status.images)
+          [
+            appLink(app, client),
+            ok('Synced'),
+            statusCell(status.syncStatus, status.scope?.syncStatus),
+            statusCell(status.healthStatus, status.scope?.healthStatus),
+            imagesCell(status.images)
+          ]
         ]
-      ]
-    )
-  ]);
+      )
+    ]);
+  } catch (err) {
+    await writeFailureSummary('ArgoCD Sync', {
+      app,
+      client,
+      headline: `**${code(app)} was not synced.**`,
+      reason: err instanceof Error ? err.message : String(err)
+    });
+    throw err
+  }
 }
 
 /**
@@ -31856,12 +31955,21 @@ function parseRestartKinds(value) {
 
 /** Read the settings applied to every target application. */
 function readSettings() {
+  // Read once and handed to readRolloutFailureOptions below: parsing `timeout`
+  // twice means warning twice about one malformed value.
+  const timeout = readTimeoutSeconds();
   return {
     parameters: getInput('parameters'),
+    // `deploy`'s step 1 is `set`, so it takes the same three spec inputs. They
+    // used to be read only by the `set` command, which meant a deploy given
+    // `kustomize-images` - the natural way to ship a Kustomize app - silently
+    // ignored them and then synced the unchanged spec.
+    unsetParameters: getInput('unset-parameters'),
+    kustomizeImages: getInput('kustomize-images'),
     sourceName: getInput('source-name'),
     sourcePosition: getInput('source-position'),
     refresh: getInput('refresh') || 'normal',
-    timeout: parseNumber(getInput('timeout'), 600),
+    timeout,
     syncBody: buildSyncBody(readSyncOptions()),
     restartKinds: parseRestartKinds(getInput('restart')),
     unified: parseBool(getInput('unified-diff'), false),
@@ -31871,8 +31979,41 @@ function readSettings() {
     // Kept as one object rather than spread, so deployOne can forward the whole
     // group to waitForApp. Spreading it here would mean re-listing every key at
     // the call site - the drift readRolloutFailureOptions exists to prevent.
-    rolloutFailure: readRolloutFailureOptions()
+    rolloutFailure: readRolloutFailureOptions({ timeoutSeconds: timeout }),
+    // Latch for warnRestartDrift, held here rather than at module scope so it
+    // resets with each run() (readSettings is called once per run).
+    restartDriftWarned: false
   }
+}
+
+/**
+ * Warn that a restart and `wait-for-sync` cannot both be satisfied. A rollout
+ * restart patches the live workload with `kubectl.kubernetes.io/restartedAt`,
+ * which ArgoCD reports as OutOfSync unless that field is covered by
+ * `ignoreDifferences` - so the (scoped) post-restart wait never sees the
+ * restarted workload reach Synced and burns the whole timeout, then reports the
+ * very drift the restart itself caused. README documents this; the cost of not
+ * having read it is 600s of silence per application, at the default.
+ *
+ * Warned when a restart actually happens rather than from the inputs in
+ * readSettings, because `restart` only applies to the no-diff case: a run that
+ * finds a diff syncs instead and has nothing to be warned about, and warning
+ * there anyway would fire on the runs that worked. Latched to once per run, the
+ * way readRolloutFailureOptions treats the grace-vs-timeout warning - a parallel
+ * deploy of eight should say this once, about the one setting. The check and the
+ * set are synchronous, so the latch needs no guarding against the parallel path.
+ */
+function warnRestartDrift(settings, kinds) {
+  if (settings.restartDriftWarned) return
+  settings.restartDriftWarned = true;
+  warning(
+    `\`restart\` is set and \`wait-for-sync\` is on. A rollout restart patches ` +
+      `${kinds.join('/')} with the kubectl.kubernetes.io/restartedAt annotation, which ArgoCD ` +
+      'reports as OutOfSync unless that field is covered by ignoreDifferences - the wait will ' +
+      `then never see the restarted workload reach Synced and will time out after ` +
+      `${settings.timeout}s. Set \`wait-for-sync: false\` to wait on health only, or ignore the ` +
+      'annotation on the server.'
+  );
 }
 
 /**
@@ -31899,7 +32040,19 @@ function resolveAppNames(app, applicationsRaw) {
     if (names.length === 0) {
       throw new Error('`applications` did not contain any application names.')
     }
-    return names
+    // Deduped: a repeated name deploys the same application twice at once, and
+    // the two runs then fight over its spec - each one's PUT overwrites the
+    // other's, which setParameters detects as a concurrent write and, after
+    // MAX_SPEC_ATTEMPTS, fails the deploy. A duplicate is never intentional, so
+    // say so rather than silently deploying one fewer application than listed.
+    const unique = [...new Set(names)];
+    if (unique.length !== names.length) {
+      const repeated = [...new Set(names.filter((n, i) => names.indexOf(n) !== i))];
+      warning(
+        `\`applications\` lists ${repeated.join(', ')} more than once; each is deployed once.`
+      );
+    }
+    return unique
   }
   if (!app) {
     throw new Error('Provide `application` (single) or `applications` (multiple).')
@@ -31954,11 +32107,16 @@ async function deployOne(client, app, settings) {
     images: []
   };
 
-  // 1. Update Helm parameters (skipped when none provided).
+  // 1. Update the application spec - Helm parameters to set or unset, Kustomize
+  //    image overrides - skipped when none of the three is provided (setParameters
+  //    throws on an empty change set, which for `set` is a misuse and for `deploy`
+  //    is just the ordinary "no spec change, only a sync" case).
   const params = toParams(settings.parameters);
-  if (params.length > 0) {
+  if (params.length > 0 || settings.unsetParameters || settings.kustomizeImages) {
     await setParameters(client, app, {
       parameters: params,
+      unsetParameters: settings.unsetParameters,
+      kustomizeImages: settings.kustomizeImages,
       sourceName: settings.sourceName,
       sourcePosition: settings.sourcePosition,
       log
@@ -32017,8 +32175,16 @@ async function deployOne(client, app, settings) {
     waitOn = settings.syncBody.resources || [];
   } else if (settings.restartKinds.length > 0) {
     const restarted = await restartResources(client, app, { kinds: settings.restartKinds, log });
-    result.action = `restart(${restarted.length})`;
+    // Nothing of the chosen kinds is part of this application, so no workload
+    // was touched - the same outcome as the branch below, and reported as such.
+    // `restart(0)` would otherwise claim a restart that did not happen, in the
+    // `results`/`summary` outputs a downstream step gates on as much as in the
+    // step summary, and would force a needless refresh on the first wait poll.
+    result.action = restarted.length > 0 ? `restart(${restarted.length})` : 'none';
     waitOn = restarted;
+    // Only once a workload was really patched, and only while the wait is going
+    // to insist on Synced - see warnRestartDrift.
+    if (restarted.length > 0 && settings.forSync) warnRestartDrift(settings, settings.restartKinds);
   } else {
     log(`No diff for ${app} - nothing to do.`);
     result.action = 'none';
@@ -32049,10 +32215,20 @@ async function deployOne(client, app, settings) {
   return result
 }
 
+/**
+ * Did this action actually restart a workload? The single spelling of that
+ * question: the result status (statusForAction) and the label that renders it
+ * (resultLabel) must not be able to disagree about it. A zero count is not a
+ * restart - deployOne already collapses that case to `none`, and requiring a
+ * non-zero count here means a `restart(0)` reaching this point could not be
+ * reported as a restart either.
+ */
+const isRestart = (action) => /^restart\([1-9]\d*\)$/.test(action);
+
 /** Map a successful deploy's action token to its canonical result status. */
 function statusForAction(action) {
   if (action === 'sync') return 'updated'
-  if (/^restart\(\d+\)$/.test(action)) return 'restarted'
+  if (isRestart(action)) return 'restarted'
   return 'unchanged'
 }
 
@@ -32183,7 +32359,7 @@ async function run$5(client, app) {
 /** Map a successful deploy's action token to a single "what happened" label. */
 function resultLabel(action) {
   if (action === 'sync') return ok('Deployed')
-  if (/^restart\(\d+\)$/.test(action)) return ok('Restarted')
+  if (isRestart(action)) return ok('Restarted')
   return ok('No change')
 }
 
@@ -32352,48 +32528,62 @@ function resolveRollbackId(history, { id = '', revision = '' } = {}) {
 async function run$3(client, app) {
   const dryRun = parseBool(getInput('dry-run'), false);
   const prune = parseBool(getInput('prune'), false);
+  const timeoutSeconds = readTimeoutSeconds();
 
-  const application = await client.getApp(app);
-  const id = resolveRollbackId(application.status?.history, {
-    id: getInput('rollback-id').trim(),
-    revision: getInput('revision').trim()
-  });
+  // Wrapped from the history read onwards, so "no deployment history to roll
+  // back to" and a rejected rollback leave a summary block as much as a timed
+  // out wait does.
+  try {
+    const application = await client.getApp(app);
+    const id = resolveRollbackId(application.status?.history, {
+      id: getInput('rollback-id').trim(),
+      revision: getInput('revision').trim()
+    });
 
-  info(`Rolling back ${app} to deployment ${id}${dryRun ? ' (dry-run)' : ''}...`);
-  await client.rollback(app, { id, prune, dryRun });
+    info(`Rolling back ${app} to deployment ${id}${dryRun ? ' (dry-run)' : ''}...`);
+    await client.rollback(app, { id, prune, dryRun });
 
-  if (dryRun) {
-    info(`Dry-run rollback requested for ${app}; not waiting.`);
+    if (dryRun) {
+      info(`Dry-run rollback requested for ${app}; not waiting.`);
+      await writeSummary('ArgoCD Rollback', [
+        `**Dry-run rollback to deployment ${id} previewed for ${appLink(app, client)}; cluster unchanged.**`
+      ]);
+      return
+    }
+
+    // The application was read before the rollback was triggered, so its
+    // operation state is the pre-action snapshot: only an operation newer than
+    // it - the rollback itself - may fail this wait.
+    const status = await waitForApp(client, app, {
+      timeoutSeconds,
+      forSync: parseBool(getInput('wait-for-sync'), true),
+      forHealth: parseBool(getInput('wait-for-health'), true),
+      forOperation: parseBool(getInput('wait-for-operation'), true),
+      ...readRolloutFailureOptions({ timeoutSeconds }),
+      priorOperation: application.status?.operationState,
+      refresh: 'normal'
+    });
+    setOutput('sync-status', status.syncStatus);
+    setOutput('health-status', status.healthStatus);
+    setOutput('revision', status.revision);
+
     await writeSummary('ArgoCD Rollback', [
-      `**Dry-run rollback to deployment ${id} previewed for ${appLink(app, client)}; cluster unchanged.**`
+      `**${code(app)} rolled back to deployment ${id}.**`,
+      '',
+      table(
+        ['Application', 'Result', 'Sync', 'Health', 'Details'],
+        [[appLink(app, client), ok(`Rolled back (#${id})`), status.syncStatus, status.healthStatus, imagesCell(status.images)]]
+      )
     ]);
-    return
+  } catch (err) {
+    await writeFailureSummary('ArgoCD Rollback', {
+      app,
+      client,
+      headline: `**${code(app)} was not rolled back.**`,
+      reason: err instanceof Error ? err.message : String(err)
+    });
+    throw err
   }
-
-  // The application was read before the rollback was triggered, so its
-  // operation state is the pre-action snapshot: only an operation newer than
-  // it - the rollback itself - may fail this wait.
-  const status = await waitForApp(client, app, {
-    timeoutSeconds: parseNumber(getInput('timeout'), 600),
-    forSync: parseBool(getInput('wait-for-sync'), true),
-    forHealth: parseBool(getInput('wait-for-health'), true),
-    forOperation: parseBool(getInput('wait-for-operation'), true),
-    ...readRolloutFailureOptions(),
-    priorOperation: application.status?.operationState,
-    refresh: 'normal'
-  });
-  setOutput('sync-status', status.syncStatus);
-  setOutput('health-status', status.healthStatus);
-  setOutput('revision', status.revision);
-
-  await writeSummary('ArgoCD Rollback', [
-    `**${code(app)} rolled back to deployment ${id}.**`,
-    '',
-    table(
-      ['Application', 'Result', 'Sync', 'Health', 'Details'],
-      [[appLink(app, client), ok(`Rolled back (#${id})`), status.syncStatus, status.healthStatus, imagesCell(status.images)]]
-    )
-  ]);
 }
 
 /** At most this many history rows are rendered in the step summary. */

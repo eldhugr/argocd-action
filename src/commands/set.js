@@ -1,5 +1,5 @@
 import * as core from '@actions/core'
-import { parseList } from '../util.js'
+import { parseList, sleep } from '../util.js'
 import { appLink, code, isSecretName, MASK, table, writeSummary } from '../summary.js'
 
 /** Parse newline-separated `name=value` pairs into [{name, value}]. */
@@ -144,8 +144,20 @@ export function changesApplied(source, { params = [], unset = [], images = [] })
   )
 }
 
-/** How many times to re-apply a spec update that a concurrent write clobbered. */
+/** How many times to re-apply a spec update that did not read back. */
 export const MAX_SPEC_ATTEMPTS = 3
+
+/**
+ * Base delay before re-reading a spec that did not stick, doubled per attempt.
+ *
+ * Not a courtesy pause: ArgoCD serves `Get` from an informer cache, so a read
+ * issued immediately after our own `PUT` can legitimately still show the
+ * pre-write spec. With no delay all three attempts land inside a few hundred
+ * milliseconds, all three see the same lagging snapshot, and the deploy fails
+ * blaming a concurrent writer that does not exist. Backing off lets the cache
+ * catch up, which is what separates a lagging read from a real conflict.
+ */
+export const SPEC_RETRY_BASE_MS = 500
 
 /**
  * Apply Helm parameters to an application's source and persist the spec.
@@ -158,7 +170,7 @@ export const MAX_SPEC_ATTEMPTS = 3
  * run's version and reports success. Reading the spec back catches that, and
  * re-applying converges: each attempt rebases on whatever is now current.
  */
-export async function setParameters(client, app, { parameters, unsetParameters, kustomizeImages, sourceName, sourcePosition, log = core.info } = {}) {
+export async function setParameters(client, app, { parameters, unsetParameters, kustomizeImages, sourceName, sourcePosition, log = core.info, retryBaseMs = SPEC_RETRY_BASE_MS } = {}) {
   const params = toParams(parameters)
   const unset = parseList(unsetParameters)
   const images = parseList(kustomizeImages)
@@ -196,13 +208,18 @@ export async function setParameters(client, app, { parameters, unsetParameters, 
 
     if (attempt >= MAX_SPEC_ATTEMPTS) {
       throw new Error(
-        `Spec update for ${app} did not stick after ${MAX_SPEC_ATTEMPTS} attempts - ` +
-          'another run is updating the same application concurrently.'
+        `Spec update for ${app} did not read back after ${MAX_SPEC_ATTEMPTS} attempts - ` +
+          'another run is most likely updating the same application concurrently.'
       )
     }
+    // "did not read back", not "was overwritten": at this point the two are
+    // indistinguishable from here, and the backoff below exists precisely
+    // because the innocent one (a lagging read) is real - see SPEC_RETRY_BASE_MS.
+    const delay = retryBaseMs * 2 ** (attempt - 1)
     core.warning(
-      `Spec update for ${app} was overwritten by a concurrent change; retrying (${attempt}/${MAX_SPEC_ATTEMPTS}).`
+      `Spec update for ${app} did not read back; retrying in ${delay}ms (${attempt}/${MAX_SPEC_ATTEMPTS}).`
     )
+    await sleep(delay)
   }
 
   for (const { name, value } of params) {

@@ -1,9 +1,15 @@
-import { describe, expect, it } from '@jest/globals'
-import {
-  resolveAppNames,
-  parseRestartKinds,
-  settledWithConcurrency
-} from '../src/commands/deploy.js'
+import { jest, describe, expect, it, beforeEach } from '@jest/globals'
+import * as core from '../__fixtures__/core.js'
+
+jest.unstable_mockModule('@actions/core', () => core)
+
+const { resolveAppNames, parseRestartKinds, settledWithConcurrency } = await import(
+  '../src/commands/deploy.js'
+)
+
+beforeEach(() => {
+  jest.clearAllMocks()
+})
 
 describe('resolveAppNames', () => {
   it('returns the single app when no list is given', () => {
@@ -43,6 +49,25 @@ describe('resolveAppNames', () => {
     expect(() => resolveAppNames('', '[{"app":"x"}]')).toThrow(
       /array of strings/
     )
+  })
+
+  // A repeated name used to deploy the same application twice concurrently, and
+  // the two runs then overwrote each other's spec - which setParameters reads
+  // back as a lost update and, after 3 attempts, fails the deploy on.
+  it('deploys a repeated name once, and says so', () => {
+    expect(resolveAppNames('', 'app.a, app.b, app.a')).toEqual(['app.a', 'app.b'])
+    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/app\.a more than once/))
+  })
+
+  it('dedupes a JSON array too, naming every repeat once', () => {
+    expect(resolveAppNames('', '["a","b","a","b","c"]')).toEqual(['a', 'b', 'c'])
+    expect(core.warning).toHaveBeenCalledTimes(1)
+    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/a, b more than once/))
+  })
+
+  it('stays quiet when every name is distinct', () => {
+    expect(resolveAppNames('', 'a\nb\nc')).toEqual(['a', 'b', 'c'])
+    expect(core.warning).not.toHaveBeenCalled()
   })
 })
 

@@ -19,7 +19,9 @@ function resp(status, body = '') {
     ok: status >= 200 && status < 300,
     status,
     headers: { get: () => null },
-    text: async () => (typeof body === 'string' ? body : JSON.stringify(body))
+    text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+    // The two auth endpoints read the body with json(); everything else uses text().
+    json: async () => (typeof body === 'string' ? JSON.parse(body || '{}') : body)
   }
 }
 
@@ -43,10 +45,46 @@ describe('ArgoClient request resilience', () => {
     expect(globalThis.fetch).toHaveBeenCalledTimes(3) // two 503s + success
   })
 
-  it('retries a POST sync on a gateway 502 (request never reached the backend)', async () => {
+  it('retries an idempotent GET on a gateway 502', async () => {
     let n = 0
-    globalThis.fetch = jest.fn(async () => (++n < 2 ? resp(502) : resp(200, {})))
-    await client().sync('app', { prune: true })
+    globalThis.fetch = jest.fn(async () => (++n < 2 ? resp(502) : resp(200, { ok: 1 })))
+    await expect(client().getApp('app')).resolves.toEqual({ ok: 1 })
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2)
+  })
+
+  // A 502 is not a 503. An ingress returns 503 when it has no upstream to try,
+  // but 502 when it *had* one, forwarded the request and the connection then
+  // failed - so the sync may well have been accepted. Re-sending it is how a
+  // deploy that is actually running fails the job on ArgoCD's "another
+  // operation is already in progress" from the second POST.
+  it('does not retry a POST sync on a gateway 502 (the backend may have taken it)', async () => {
+    globalThis.fetch = jest.fn(async () => resp(502, { message: 'Bad Gateway' }))
+    await expect(client().sync('app', { prune: true })).rejects.toThrow(/failed \(502\)/)
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not retry a POST rollback or a resource action on a 502 either', async () => {
+    globalThis.fetch = jest.fn(async () => resp(502, { message: 'Bad Gateway' }))
+    await expect(client().rollback('app', { id: 3 })).rejects.toThrow(/failed \(502\)/)
+    await expect(
+      client().runResourceAction('app', { kind: 'Deployment', resourceName: 'web', action: 'restart' })
+    ).rejects.toThrow(/failed \(502\)/)
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('still retries a POST on a 502 when the caller marks it idempotent', async () => {
+    // The two authentication POSTs create no state worth duplicating and are the
+    // first request of a run, so they opt in explicitly and must keep retrying.
+    let n = 0
+    globalThis.fetch = jest.fn(async () => (++n < 2 ? resp(502) : resp(200, { token: 'tok' })))
+    await ArgoClient.login({ baseUrl: 'https://argo.example', username: 'u', password: 'p' })
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries a 429 on a POST sync (refused up front, never reached the backend)', async () => {
+    let n = 0
+    globalThis.fetch = jest.fn(async () => (++n < 2 ? resp(429) : resp(200, {})))
+    await client().sync('app')
     expect(globalThis.fetch).toHaveBeenCalledTimes(2)
   })
 

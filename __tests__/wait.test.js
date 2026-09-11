@@ -981,6 +981,24 @@ describe('readRolloutFailureOptions', () => {
     expect(core.warning).not.toHaveBeenCalled()
   })
 
+  it('takes the timeout from the caller rather than re-parsing it', () => {
+    // Re-reading `timeout` here ran parseNumber over it a second time, so one
+    // malformed value produced two identical warnings per run.
+    core.warning.mockClear()
+    inputs({ 'degraded-grace': '120', timeout: '10m' })
+
+    readRolloutFailureOptions({ timeoutSeconds: 600 })
+
+    expect(core.warning).not.toHaveBeenCalled()
+  })
+
+  it('falls back to reading the timeout itself when the caller passes none', () => {
+    core.warning.mockClear()
+    inputs({ 'degraded-grace': '120', timeout: '60' })
+    readRolloutFailureOptions()
+    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/can never fire/))
+  })
+
   it('aborts rather than timing out when the grace equals the timeout', async () => {
     // The behavioural half of the comparison above: both come due on the same
     // poll and the Degraded abort, checked first, is what fires.
@@ -997,5 +1015,74 @@ describe('readRolloutFailureOptions', () => {
       opts({ forHealth: true, timeoutSeconds: 0.03, degradedGraceMs: 30, intervalMs: 5 })
     )
     await expect(promise).rejects.toThrow(/Rollout Degraded for app/)
+  })
+})
+
+/**
+ * `timeout` bounds the polling. It used to be checked only once per iteration,
+ * after every HTTP call the poll makes and before a full `intervalMs` sleep, so
+ * a wait could run well past the deadline it was given.
+ */
+describe('waitForApp deadline', () => {
+  const progressing = {
+    status: {
+      operationState: { phase: 'Succeeded' },
+      sync: { status: 'OutOfSync' },
+      health: { status: 'Progressing' }
+    }
+  }
+
+  it('does not sleep a whole interval past the deadline', async () => {
+    // An interval far larger than the remaining budget: uncapped, the last sleep
+    // alone would push the reported timeout ~2s beyond `timeout`.
+    const started = Date.now()
+    await expect(
+      waitForApp(clientWalking([progressing]), 'app', {
+        ...opts({ forSync: true, timeoutSeconds: 0.08, intervalMs: 2000 })
+      })
+    ).rejects.toThrow(/Timed out after 0.08s/)
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
+
+  it('still polls again when the interval fits inside the deadline', async () => {
+    // The cap must not collapse the loop into a single poll: the app becomes
+    // ready on the second one, which only happens if the wait actually sleeps.
+    const ready = {
+      status: {
+        operationState: { phase: 'Succeeded' },
+        sync: { status: 'Synced' },
+        health: { status: 'Healthy' }
+      }
+    }
+    const status = await waitForApp(clientWalking([progressing, ready]), 'app', {
+      ...opts({ forSync: true, timeoutSeconds: 5, intervalMs: 5 })
+    })
+    expect(status.syncStatus).toBe('Synced')
+  })
+
+  it('skips the resource-tree fetch once the budget is spent', async () => {
+    // The tree read is not covered by the wait's deadline - it has the client's
+    // own timeout and retries - so starting one we can no longer act on only
+    // delays reporting the timeout.
+    let treeReads = 0
+    const client = {
+      getApp: async () => ({
+        status: {
+          operationState: { phase: 'Succeeded' },
+          sync: { status: 'Synced' },
+          health: { status: 'Degraded' }
+        }
+      }),
+      getResourceTree: async () => {
+        treeReads += 1
+        return { nodes: [] }
+      }
+    }
+    await expect(
+      waitForApp(client, 'app', {
+        ...opts({ forHealth: true, timeoutSeconds: 0, degradedGraceMs: 999999, podCheckIntervalMs: 0 })
+      })
+    ).rejects.toThrow(/Timed out/)
+    expect(treeReads).toBe(0)
   })
 })

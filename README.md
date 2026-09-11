@@ -100,7 +100,10 @@ argocd app wait "$app" --timeout 600
 ```
 
 It runs `set` -> `diff` -> (**rendered diff => sync** / **no diff => restart the
-workloads named by `restart`, or nothing**) -> `wait`, end to end:
+workloads named by `restart`, or nothing**) -> `wait`, end to end. Its `set` step
+takes the same spec inputs the `set` command does - `parameters`,
+`unset-parameters` and `kustomize-images`, with `source-name`/`source-position`
+for multi-source apps - and is skipped entirely when none of them is given:
 
 ```yaml
 - name: Deploy
@@ -202,7 +205,9 @@ any finished failed operation as terminal.
 > see the restarted workload itself reach `Synced`, and time out. When you rely on
 > `restart`, either set `wait-for-sync: 'false'` (wait on health only) or make
 > sure the annotation is ignored on the server, so the wait tracks the rollout
-> rather than a self-inflicted drift.
+> rather than a self-inflicted drift. The action warns (once per run) when it
+> restarts a workload with `wait-for-sync` still on, so you see this before the
+> wait burns the whole `timeout` rather than after.
 
 #### Multiple applications
 
@@ -684,7 +689,7 @@ source type; they target the same selected source for multi-source apps.
 
 | input           | values                           | default | description                                                                     |
 |-----------------|----------------------------------|---------|---------------------------------------------------------------------------------|
-| `applications`  | JSON array \| newline/comma list |         | App names; overrides `application`                                              |
+| `applications`  | JSON array \| newline/comma list |         | App names; overrides `application`. A name listed twice is deployed once        |
 | `restart`       | `false` \| kind / comma-list     | `false` | On no diff, restart these workloads; the wait is then scoped to them            |
 | `parallel`      | `true` \| `false`                | `true`  | Deploy multiple apps concurrently, max 8 at a time (`false` = one-at-a-time)    |
 | `fail-fast`     | `true` \| `false`                | `true`  | Stop after the first failure (sequential); ignored with `allow-failure`         |

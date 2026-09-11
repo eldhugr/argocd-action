@@ -130,6 +130,27 @@ export function table(headers, rows) {
 export const MAX_SUMMARY_BYTES = 800 * 1024
 
 /**
+ * The step-summary block for a single-application command that failed, in the
+ * same five columns the success blocks use so a job summary reads the same way
+ * whichever direction the step went. One spelling shared by `wait`, `sync` and
+ * `rollback`: the failing run is exactly the one whose summary gets read, and
+ * three hand-rolled copies of this table is how one of them ends up missing.
+ *
+ * @param {string} title   section heading, e.g. "ArgoCD Sync"
+ * @param {object} opts    app, client, headline, Result-column label, reason
+ */
+export async function writeFailureSummary(title, { app, client, headline, label = 'Failed', reason }) {
+  await writeSummary(title, [
+    headline,
+    '',
+    table(
+      ['Application', 'Result', 'Sync', 'Health', 'Details'],
+      [[appLink(app, client), fail(label), '', '', escapeCell(reason)]]
+    )
+  ])
+}
+
+/**
  * Append a self-contained summary block to the GitHub step summary, followed by
  * a horizontal rule so several action steps in one job stay visually separated.
  * Best-effort: never throws (the step summary is unavailable when run locally),

@@ -1,9 +1,9 @@
 import * as core from '@actions/core'
-import { parseBool, parseNumber } from '../config.js'
+import { parseBool } from '../config.js'
 import { setParameters, toParams } from './set.js'
 import { computeDiff, logDiff } from './diff.js'
 import { renderUnifiedDiff, imageChanges } from '../diff.js'
-import { readRolloutFailureOptions, waitForApp } from './wait.js'
+import { readRolloutFailureOptions, readTimeoutSeconds, waitForApp } from './wait.js'
 import { restartResources } from './restart.js'
 import { buildSyncBody, readSyncOptions } from './sync.js'
 import { appLink, code, escapeCell, fail, imagesCell, ok, shortImage, statusCell, table, writeSummary } from '../summary.js'
@@ -40,12 +40,21 @@ export function parseRestartKinds(value) {
 
 /** Read the settings applied to every target application. */
 function readSettings() {
+  // Read once and handed to readRolloutFailureOptions below: parsing `timeout`
+  // twice means warning twice about one malformed value.
+  const timeout = readTimeoutSeconds()
   return {
     parameters: core.getInput('parameters'),
+    // `deploy`'s step 1 is `set`, so it takes the same three spec inputs. They
+    // used to be read only by the `set` command, which meant a deploy given
+    // `kustomize-images` - the natural way to ship a Kustomize app - silently
+    // ignored them and then synced the unchanged spec.
+    unsetParameters: core.getInput('unset-parameters'),
+    kustomizeImages: core.getInput('kustomize-images'),
     sourceName: core.getInput('source-name'),
     sourcePosition: core.getInput('source-position'),
     refresh: core.getInput('refresh') || 'normal',
-    timeout: parseNumber(core.getInput('timeout'), 600),
+    timeout,
     syncBody: buildSyncBody(readSyncOptions()),
     restartKinds: parseRestartKinds(core.getInput('restart')),
     unified: parseBool(core.getInput('unified-diff'), false),
@@ -55,8 +64,41 @@ function readSettings() {
     // Kept as one object rather than spread, so deployOne can forward the whole
     // group to waitForApp. Spreading it here would mean re-listing every key at
     // the call site - the drift readRolloutFailureOptions exists to prevent.
-    rolloutFailure: readRolloutFailureOptions()
+    rolloutFailure: readRolloutFailureOptions({ timeoutSeconds: timeout }),
+    // Latch for warnRestartDrift, held here rather than at module scope so it
+    // resets with each run() (readSettings is called once per run).
+    restartDriftWarned: false
   }
+}
+
+/**
+ * Warn that a restart and `wait-for-sync` cannot both be satisfied. A rollout
+ * restart patches the live workload with `kubectl.kubernetes.io/restartedAt`,
+ * which ArgoCD reports as OutOfSync unless that field is covered by
+ * `ignoreDifferences` - so the (scoped) post-restart wait never sees the
+ * restarted workload reach Synced and burns the whole timeout, then reports the
+ * very drift the restart itself caused. README documents this; the cost of not
+ * having read it is 600s of silence per application, at the default.
+ *
+ * Warned when a restart actually happens rather than from the inputs in
+ * readSettings, because `restart` only applies to the no-diff case: a run that
+ * finds a diff syncs instead and has nothing to be warned about, and warning
+ * there anyway would fire on the runs that worked. Latched to once per run, the
+ * way readRolloutFailureOptions treats the grace-vs-timeout warning - a parallel
+ * deploy of eight should say this once, about the one setting. The check and the
+ * set are synchronous, so the latch needs no guarding against the parallel path.
+ */
+function warnRestartDrift(settings, kinds) {
+  if (settings.restartDriftWarned) return
+  settings.restartDriftWarned = true
+  core.warning(
+    `\`restart\` is set and \`wait-for-sync\` is on. A rollout restart patches ` +
+      `${kinds.join('/')} with the kubectl.kubernetes.io/restartedAt annotation, which ArgoCD ` +
+      'reports as OutOfSync unless that field is covered by ignoreDifferences - the wait will ' +
+      `then never see the restarted workload reach Synced and will time out after ` +
+      `${settings.timeout}s. Set \`wait-for-sync: false\` to wait on health only, or ignore the ` +
+      'annotation on the server.'
+  )
 }
 
 /**
@@ -83,7 +125,19 @@ export function resolveAppNames(app, applicationsRaw) {
     if (names.length === 0) {
       throw new Error('`applications` did not contain any application names.')
     }
-    return names
+    // Deduped: a repeated name deploys the same application twice at once, and
+    // the two runs then fight over its spec - each one's PUT overwrites the
+    // other's, which setParameters detects as a concurrent write and, after
+    // MAX_SPEC_ATTEMPTS, fails the deploy. A duplicate is never intentional, so
+    // say so rather than silently deploying one fewer application than listed.
+    const unique = [...new Set(names)]
+    if (unique.length !== names.length) {
+      const repeated = [...new Set(names.filter((n, i) => names.indexOf(n) !== i))]
+      core.warning(
+        `\`applications\` lists ${repeated.join(', ')} more than once; each is deployed once.`
+      )
+    }
+    return unique
   }
   if (!app) {
     throw new Error('Provide `application` (single) or `applications` (multiple).')
@@ -138,11 +192,16 @@ async function deployOne(client, app, settings) {
     images: []
   }
 
-  // 1. Update Helm parameters (skipped when none provided).
+  // 1. Update the application spec - Helm parameters to set or unset, Kustomize
+  //    image overrides - skipped when none of the three is provided (setParameters
+  //    throws on an empty change set, which for `set` is a misuse and for `deploy`
+  //    is just the ordinary "no spec change, only a sync" case).
   const params = toParams(settings.parameters)
-  if (params.length > 0) {
+  if (params.length > 0 || settings.unsetParameters || settings.kustomizeImages) {
     await setParameters(client, app, {
       parameters: params,
+      unsetParameters: settings.unsetParameters,
+      kustomizeImages: settings.kustomizeImages,
       sourceName: settings.sourceName,
       sourcePosition: settings.sourcePosition,
       log
@@ -201,8 +260,16 @@ async function deployOne(client, app, settings) {
     waitOn = settings.syncBody.resources || []
   } else if (settings.restartKinds.length > 0) {
     const restarted = await restartResources(client, app, { kinds: settings.restartKinds, log })
-    result.action = `restart(${restarted.length})`
+    // Nothing of the chosen kinds is part of this application, so no workload
+    // was touched - the same outcome as the branch below, and reported as such.
+    // `restart(0)` would otherwise claim a restart that did not happen, in the
+    // `results`/`summary` outputs a downstream step gates on as much as in the
+    // step summary, and would force a needless refresh on the first wait poll.
+    result.action = restarted.length > 0 ? `restart(${restarted.length})` : 'none'
     waitOn = restarted
+    // Only once a workload was really patched, and only while the wait is going
+    // to insist on Synced - see warnRestartDrift.
+    if (restarted.length > 0 && settings.forSync) warnRestartDrift(settings, settings.restartKinds)
   } else {
     log(`No diff for ${app} - nothing to do.`)
     result.action = 'none'
@@ -233,10 +300,20 @@ async function deployOne(client, app, settings) {
   return result
 }
 
+/**
+ * Did this action actually restart a workload? The single spelling of that
+ * question: the result status (statusForAction) and the label that renders it
+ * (resultLabel) must not be able to disagree about it. A zero count is not a
+ * restart - deployOne already collapses that case to `none`, and requiring a
+ * non-zero count here means a `restart(0)` reaching this point could not be
+ * reported as a restart either.
+ */
+const isRestart = (action) => /^restart\([1-9]\d*\)$/.test(action)
+
 /** Map a successful deploy's action token to its canonical result status. */
 function statusForAction(action) {
   if (action === 'sync') return 'updated'
-  if (/^restart\(\d+\)$/.test(action)) return 'restarted'
+  if (isRestart(action)) return 'restarted'
   return 'unchanged'
 }
 
@@ -367,7 +444,7 @@ export async function run(client, app) {
 /** Map a successful deploy's action token to a single "what happened" label. */
 function resultLabel(action) {
   if (action === 'sync') return ok('Deployed')
-  if (/^restart\(\d+\)$/.test(action)) return ok('Restarted')
+  if (isRestart(action)) return ok('Restarted')
   return ok('No change')
 }
 

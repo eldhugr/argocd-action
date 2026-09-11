@@ -1,7 +1,7 @@
 import * as core from '@actions/core'
-import { parseBool, parseNumber } from '../config.js'
-import { readRolloutFailureOptions, waitForApp } from './wait.js'
-import { appLink, code, imagesCell, ok, table, writeSummary } from '../summary.js'
+import { parseBool } from '../config.js'
+import { readRolloutFailureOptions, readTimeoutSeconds, waitForApp } from './wait.js'
+import { appLink, code, imagesCell, ok, table, writeFailureSummary, writeSummary } from '../summary.js'
 
 /**
  * Resolve which deployment-history id to roll back to. Mirrors
@@ -45,46 +45,60 @@ export function resolveRollbackId(history, { id = '', revision = '' } = {}) {
 export async function run(client, app) {
   const dryRun = parseBool(core.getInput('dry-run'), false)
   const prune = parseBool(core.getInput('prune'), false)
+  const timeoutSeconds = readTimeoutSeconds()
 
-  const application = await client.getApp(app)
-  const id = resolveRollbackId(application.status?.history, {
-    id: core.getInput('rollback-id').trim(),
-    revision: core.getInput('revision').trim()
-  })
+  // Wrapped from the history read onwards, so "no deployment history to roll
+  // back to" and a rejected rollback leave a summary block as much as a timed
+  // out wait does.
+  try {
+    const application = await client.getApp(app)
+    const id = resolveRollbackId(application.status?.history, {
+      id: core.getInput('rollback-id').trim(),
+      revision: core.getInput('revision').trim()
+    })
 
-  core.info(`Rolling back ${app} to deployment ${id}${dryRun ? ' (dry-run)' : ''}...`)
-  await client.rollback(app, { id, prune, dryRun })
+    core.info(`Rolling back ${app} to deployment ${id}${dryRun ? ' (dry-run)' : ''}...`)
+    await client.rollback(app, { id, prune, dryRun })
 
-  if (dryRun) {
-    core.info(`Dry-run rollback requested for ${app}; not waiting.`)
+    if (dryRun) {
+      core.info(`Dry-run rollback requested for ${app}; not waiting.`)
+      await writeSummary('ArgoCD Rollback', [
+        `**Dry-run rollback to deployment ${id} previewed for ${appLink(app, client)}; cluster unchanged.**`
+      ])
+      return
+    }
+
+    // The application was read before the rollback was triggered, so its
+    // operation state is the pre-action snapshot: only an operation newer than
+    // it - the rollback itself - may fail this wait.
+    const status = await waitForApp(client, app, {
+      timeoutSeconds,
+      forSync: parseBool(core.getInput('wait-for-sync'), true),
+      forHealth: parseBool(core.getInput('wait-for-health'), true),
+      forOperation: parseBool(core.getInput('wait-for-operation'), true),
+      ...readRolloutFailureOptions({ timeoutSeconds }),
+      priorOperation: application.status?.operationState,
+      refresh: 'normal'
+    })
+    core.setOutput('sync-status', status.syncStatus)
+    core.setOutput('health-status', status.healthStatus)
+    core.setOutput('revision', status.revision)
+
     await writeSummary('ArgoCD Rollback', [
-      `**Dry-run rollback to deployment ${id} previewed for ${appLink(app, client)}; cluster unchanged.**`
+      `**${code(app)} rolled back to deployment ${id}.**`,
+      '',
+      table(
+        ['Application', 'Result', 'Sync', 'Health', 'Details'],
+        [[appLink(app, client), ok(`Rolled back (#${id})`), status.syncStatus, status.healthStatus, imagesCell(status.images)]]
+      )
     ])
-    return
+  } catch (err) {
+    await writeFailureSummary('ArgoCD Rollback', {
+      app,
+      client,
+      headline: `**${code(app)} was not rolled back.**`,
+      reason: err instanceof Error ? err.message : String(err)
+    })
+    throw err
   }
-
-  // The application was read before the rollback was triggered, so its
-  // operation state is the pre-action snapshot: only an operation newer than
-  // it - the rollback itself - may fail this wait.
-  const status = await waitForApp(client, app, {
-    timeoutSeconds: parseNumber(core.getInput('timeout'), 600),
-    forSync: parseBool(core.getInput('wait-for-sync'), true),
-    forHealth: parseBool(core.getInput('wait-for-health'), true),
-    forOperation: parseBool(core.getInput('wait-for-operation'), true),
-    ...readRolloutFailureOptions(),
-    priorOperation: application.status?.operationState,
-    refresh: 'normal'
-  })
-  core.setOutput('sync-status', status.syncStatus)
-  core.setOutput('health-status', status.healthStatus)
-  core.setOutput('revision', status.revision)
-
-  await writeSummary('ArgoCD Rollback', [
-    `**${code(app)} rolled back to deployment ${id}.**`,
-    '',
-    table(
-      ['Application', 'Result', 'Sync', 'Health', 'Details'],
-      [[appLink(app, client), ok(`Rolled back (#${id})`), status.syncStatus, status.healthStatus, imagesCell(status.images)]]
-    )
-  ])
 }
