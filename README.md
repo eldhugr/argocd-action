@@ -129,7 +129,51 @@ decision, so a resource that is legitimately `OutOfSync` for reasons of its own
 successful restart into a `Timed out ... (sync=OutOfSync)` failure. The same
 scoping applies to the pod fail-fast - a crash-looping Pod of an unrelated
 workload is not this deploy's problem - and to the `Degraded` fail-fast. A full
-sync (a rendered diff without `resources`) still waits on the whole application.
+sync (a rendered diff without `resources`) still waits on the whole application,
+so the app-level health roll-up is what the fail-fasts see; `degraded-grace` and
+`ignore-degraded-kinds` (below) are what keep an unrelated resource from failing
+*that*.
+
+### Degraded that is not a failed rollout
+
+`fail-on-rollout-failure` aborts a wait whose health has gone `Degraded`, rather
+than burning the rest of the `timeout` on a rollout Kubernetes has already given
+up on. Not every `Degraded` is that, though: a **perfectly healthy** rollout can
+produce one on its own. The common case is an HPA - while metrics-server has not
+yet scraped the pods the rollout has just replaced, the HPA reports
+
+```
+ScalingActive=False  failed to get cpu utilization: did not receive metrics for
+                     targeted pods (pods might be unready)
+```
+
+ArgoCD's health check calls that HPA `Degraded`, the app-level roll-up takes the
+worst resource, and the whole application reads `Degraded` for 15-45s with the
+Deployment itself at full readiness. Two knobs keep that from failing a deploy:
+
+- **`degraded-grace`** (seconds, default `90`) - how long the app must stay
+  *continuously* `Degraded` before the abort fires. The clock restarts whenever
+  the app is seen in any other state, and a newly queued or running sync clears
+  it too. A rollout that has genuinely failed stays `Degraded`, so this only
+  delays that abort - still far short of the 600s default timeout.
+- **`ignore-degraded-kinds`** (kinds, one per line or comma-separated) - kinds
+  whose `Degraded` health never counts as a failed rollout at all, e.g.
+  `HorizontalPodAutoscaler`. This disables only the *fail-fast* for them: with
+  `wait-for-health` they still have to reach `Healthy` before the wait finishes,
+  and if they never do, the wait ends in a timeout that names them.
+
+```yaml
+- uses: eldhugr/argocd-action@v1
+  with:
+    command: deploy
+    applications: app.prod.api-gateway
+    degraded-grace: '120'             # ride out a slow metrics-server scrape
+    ignore-degraded-kinds: HorizontalPodAutoscaler
+```
+
+The pod fail-fast is unaffected by either: a Pod stuck in `ImagePullBackOff` or
+`CrashLoopBackOff` still aborts within a couple of polls, which is the signal
+that actually distinguishes a broken rollout from a slow one.
 
 A restart is a resource action, not an ArgoCD *operation*, so after it the app
 keeps reporting the outcome of its **previous sync**. `deploy` snapshots that
@@ -617,6 +661,8 @@ source type; they target the same selected source for multi-source apps.
 | `timeout`                                                  | seconds (integer)             | `600`    | Max time to wait for Synced/Healthy                                                                        |
 | `wait-for-sync` / `wait-for-health` / `wait-for-operation` | `true` \| `false`             | `true`   | Conditions to wait on; `wait-for-operation` also fails fast on a failed operation newer than the one seen before acting |
 | `fail-on-rollout-failure`                                  | `true` \| `false`             | `true`   | (`wait`, `deploy`, `sync`, `rollback`) fail fast when a rollout cannot recover (`Degraded` app, or a Pod stuck in `ImagePullBackOff`/`CrashLoopBackOff`/…) instead of waiting out the timeout; requires `wait-for-health` |
+| `degraded-grace`                                           | seconds (integer)             | `90`     | (`wait`, `deploy`, `sync`, `rollback`) how long health must stay *continuously* `Degraded` before `fail-on-rollout-failure` aborts; rides out the `Degraded` a healthy rollout causes on its own (a metrics-starved HPA) |
+| `ignore-degraded-kinds`                                    | kinds per line/comma          |          | (`wait`, `deploy`, `sync`, `rollback`) kinds whose `Degraded` health never counts as a failed rollout (e.g. `HorizontalPodAutoscaler`); they must still become `Healthy` for the wait to finish |
 
 ### Rollback - `rollback`
 

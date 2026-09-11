@@ -100,25 +100,59 @@ describe('waitForApp Degraded fail-fast', () => {
   // Degraded check (not the pod check) can fire.
   const stuckDegraded = { getApp: async () => degraded, getResourceTree: async () => ({ nodes: [] }) }
 
-  it('aborts once Degraded persists past the debounce', async () => {
-    // A generous timeout: the abort must come from the Degraded check, not the
-    // deadline. intervalMs: 1 so the debounce polls elapse near-instantly.
-    const promise = waitForApp(stuckDegraded, 'app', opts({ timeoutSeconds: 600, intervalMs: 1, forHealth: true }))
-    await expect(promise).rejects.toThrow(/Rollout Degraded for app/)
-    await expect(promise).rejects.toThrow(/ImagePullBackOff/)
-  })
-
-  it('does not abort a Degraded blip that clears within the debounce window', async () => {
-    // Degraded on the first poll, Healthy on the next - the counter resets
-    // before it reaches the threshold, so the app is considered done. The app
-    // state advances on getApp (not the throttled tree fetch).
-    const apps = [degraded, healthy]
+  /** A client that serves `apps` one per getApp call, then sticks on the last. */
+  const clientWalking = (apps) => {
     let i = 0
-    const client = {
+    return {
       getApp: async () => apps[Math.min(i++, apps.length - 1)],
       getResourceTree: async () => ({ nodes: [] })
     }
-    const status = await waitForApp(client, 'app', opts({ timeoutSeconds: 600, intervalMs: 1, forHealth: true }))
+  }
+
+  it('aborts once Degraded has held for the grace period', async () => {
+    // A generous timeout: the abort must come from the Degraded check, not the
+    // deadline. intervalMs: 1 and a 0ms grace so the window elapses instantly -
+    // the streak still needs a second observation to have any duration at all.
+    const promise = waitForApp(
+      stuckDegraded,
+      'app',
+      opts({ timeoutSeconds: 600, intervalMs: 1, degradedGraceMs: 0, forHealth: true })
+    )
+    await expect(promise).rejects.toThrow(/Rollout Degraded for app \(\d+s without recovering\)/)
+    await expect(promise).rejects.toThrow(/ImagePullBackOff/)
+  })
+
+  it('never aborts on the first Degraded poll, however short the grace', async () => {
+    // Degraded once, Healthy next: even a 0ms grace has nothing to measure yet
+    // on the poll that starts the streak, so the blip cannot trip the abort.
+    const status = await waitForApp(
+      clientWalking([degraded, healthy]),
+      'app',
+      opts({ timeoutSeconds: 600, intervalMs: 1, degradedGraceMs: 0, forHealth: true })
+    )
+    expect(status.healthStatus).toBe('Healthy')
+  })
+
+  it('does not abort a Degraded spell that recovers inside the grace window', async () => {
+    // The HPA case: a healthy rollout drags the app to Degraded for a while
+    // ("did not receive metrics for targeted pods") and then recovers on its
+    // own. Several consecutive Degraded polls, all well inside the grace.
+    const status = await waitForApp(
+      clientWalking([degraded, degraded, degraded, degraded, healthy]),
+      'app',
+      opts({ timeoutSeconds: 600, intervalMs: 1, degradedGraceMs: 60000, forHealth: true })
+    )
+    expect(status.healthStatus).toBe('Healthy')
+  })
+
+  it('restarts the grace clock when the app leaves Degraded and returns', async () => {
+    // Degraded, recovered, Degraded again - the second spell is measured from
+    // scratch, so a flapping app is not aborted on its accumulated time.
+    const status = await waitForApp(
+      clientWalking([degraded, progressing, degraded, healthy]),
+      'app',
+      opts({ timeoutSeconds: 600, intervalMs: 1, degradedGraceMs: 0, forHealth: true })
+    )
     expect(status.healthStatus).toBe('Healthy')
   })
 
@@ -150,6 +184,65 @@ describe('waitForApp Degraded fail-fast', () => {
     const promise = waitForApp(clientReturning(app), 'app', opts({ forHealth: true }))
     await expect(promise).rejects.toThrow(/Timed out/)
     await expect(promise).rejects.not.toThrow(/Rollout Degraded/)
+  })
+
+  it('does not fail-fast when only an ignored kind is Degraded', async () => {
+    // The api-gateway case: the Deployment rolled out fine, but the HPA cannot
+    // read metrics for the pods that have just been replaced, which drags the
+    // app-level roll-up to Degraded. With the kind ignored, that is not a
+    // rollout failure - the wait runs to the timeout instead of aborting.
+    const hpaOnly = {
+      status: {
+        operationState: { phase: 'Succeeded' },
+        sync: { status: 'Synced' },
+        health: { status: 'Degraded' },
+        resources: [
+          { kind: 'Deployment', name: 'api-gateway', status: 'Synced', health: { status: 'Healthy' } },
+          {
+            kind: 'HorizontalPodAutoscaler',
+            name: 'api-gateway',
+            status: 'Synced',
+            health: { status: 'Degraded', message: 'failed to get cpu utilization' }
+          }
+        ]
+      }
+    }
+    const client = { getApp: async () => hpaOnly, getResourceTree: async () => ({ nodes: [] }) }
+    const promise = waitForApp(
+      client,
+      'app',
+      opts({ forHealth: true, degradedGraceMs: 0, ignoreDegradedKinds: ['HorizontalPodAutoscaler'] })
+    )
+    await expect(promise).rejects.toThrow(/Timed out/)
+    await expect(promise).rejects.not.toThrow(/Rollout Degraded/)
+  })
+
+  it('still fails fast when a non-ignored kind is Degraded alongside an ignored one', async () => {
+    const both = {
+      status: {
+        operationState: { phase: 'Succeeded' },
+        sync: { status: 'Synced' },
+        health: { status: 'Degraded' },
+        resources: [
+          { kind: 'Deployment', name: 'web', health: { status: 'Degraded', message: 'ProgressDeadlineExceeded' } },
+          { kind: 'HorizontalPodAutoscaler', name: 'web', health: { status: 'Degraded' } }
+        ]
+      }
+    }
+    const client = { getApp: async () => both, getResourceTree: async () => ({ nodes: [] }) }
+    const promise = waitForApp(
+      client,
+      'app',
+      opts({
+        timeoutSeconds: 600,
+        intervalMs: 1,
+        forHealth: true,
+        degradedGraceMs: 0,
+        ignoreDegradedKinds: ['HorizontalPodAutoscaler']
+      })
+    )
+    await expect(promise).rejects.toThrow(/Rollout Degraded for app/)
+    await expect(promise).rejects.toThrow(/ProgressDeadlineExceeded/)
   })
 
   it('does not treat Degraded as terminal when wait-for-health is off', async () => {
@@ -551,7 +644,7 @@ describe('waitForApp scoped to resources', () => {
     const app = appWith({ health: { status: 'Degraded', message: 'ProgressDeadlineExceeded' } }, { health: { status: 'Degraded' } })
     app.status.resources[1].health = { status: 'Degraded', message: 'hpa noise' }
     const client = { getApp: async () => app, getResourceTree: async () => ({ nodes: [] }) }
-    const promise = waitForApp(client, 'app', scopedOpts())
+    const promise = waitForApp(client, 'app', scopedOpts({ degradedGraceMs: 0 }))
     await expect(promise).rejects.toThrow(/Rollout Degraded for app.*ProgressDeadlineExceeded/)
     await expect(promise).rejects.not.toThrow(/hpa noise/)
   })

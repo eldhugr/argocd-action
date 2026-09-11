@@ -3,7 +3,7 @@ import { parseBool, parseNumber } from '../config.js'
 import { setParameters, toParams } from './set.js'
 import { computeDiff, logDiff } from './diff.js'
 import { renderUnifiedDiff, imageChanges } from '../diff.js'
-import { waitForApp } from './wait.js'
+import { readRolloutFailureOptions, waitForApp } from './wait.js'
 import { restartResources } from './restart.js'
 import { buildSyncBody, readSyncOptions } from './sync.js'
 import { appLink, code, escapeCell, fail, imagesCell, ok, shortImage, statusCell, table, writeSummary } from '../summary.js'
@@ -52,7 +52,8 @@ function readSettings() {
     forSync: parseBool(core.getInput('wait-for-sync'), true),
     forHealth: parseBool(core.getInput('wait-for-health'), true),
     forOperation: parseBool(core.getInput('wait-for-operation'), true),
-    failOnRolloutFailure: parseBool(core.getInput('fail-on-rollout-failure'), true)
+    failOnRolloutFailure: parseBool(core.getInput('fail-on-rollout-failure'), true),
+    ...readRolloutFailureOptions()
   }
 }
 
@@ -201,6 +202,8 @@ async function deployOne(client, app, settings) {
     forHealth: settings.forHealth,
     forOperation: settings.forOperation,
     failOnRolloutFailure: settings.failOnRolloutFailure,
+    ignoreDegradedKinds: settings.ignoreDegradedKinds,
+    degradedGraceMs: settings.degradedGraceMs,
     resources: waitOn,
     priorOperation,
     refresh: result.action !== 'none' ? settings.refresh : undefined,

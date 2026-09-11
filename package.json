@@ -1,7 +1,7 @@
 {
   "name": "argocd-action",
   "description": "Native JavaScript GitHub Action for driving the ArgoCD API (app set / diff / wait) without the argocd CLI.",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "author": "eldhugr",
   "type": "module",
   "private": true,

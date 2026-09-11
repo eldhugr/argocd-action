@@ -1,7 +1,7 @@
 import * as core from '@actions/core'
 import { parseBool, parseNumber } from '../config.js'
 import { parseList, parseResources } from '../util.js'
-import { waitForApp } from './wait.js'
+import { readRolloutFailureOptions, waitForApp } from './wait.js'
 import { appLink, code, imagesCell, ok, statusCell, table, writeSummary } from '../summary.js'
 
 // Re-exported for callers/tests that import it from here; it lives in util.js so
@@ -153,6 +153,7 @@ export async function run(client, app) {
     forHealth: parseBool(core.getInput('wait-for-health'), true),
     forOperation: parseBool(core.getInput('wait-for-operation'), true),
     failOnRolloutFailure: parseBool(core.getInput('fail-on-rollout-failure'), true),
+    ...readRolloutFailureOptions(),
     resources: body.resources || [],
     priorOperation,
     refresh: 'normal'
