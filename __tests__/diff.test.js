@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from '@jest/globals'
 import { deepDiff, diffResource, diffManagedResources, isSecretField, renderUnifiedDiff, imageChanges } from '../src/diff.js'
 
@@ -260,5 +261,77 @@ describe('isSecretField', () => {
     expect(out).not.toMatch(/hunter2|hunter3/)
     expect(out).toMatch(/\*\*\*/)
     expect(out).toMatch(/8080/) // the harmless one is still shown
+  })
+})
+
+describe('isSecretField (credentials that are introduced, not changed)', () => {
+  // deepDiff emits a newly added EnvVar as one `added` entry holding the whole
+  // `{name, value}` object, so there is no `.value` leaf for isSecretField to
+  // judge. The masking used to hold for a credential whose value changed and
+  // fail for one that was added, which is the more common direction.
+  it('masks the value of an env var that is added rather than changed', () => {
+    const paths = deepDiff(
+      { spec: { containers: [{ name: 'api', env: [{ name: 'LOG', value: 'info' }] }] } },
+      { spec: { containers: [{ name: 'api', env: [{ name: 'LOG', value: 'info' }, { name: 'API_TOKEN', value: 's3cr3t' }] }] } }
+    )
+    const out = renderUnifiedDiff([{ kind: 'Deployment', name: 'api', namespace: 'ns', changed: true, status: 'modified', paths }])
+    expect(out).not.toMatch(/s3cr3t/)
+    expect(out).toMatch(/\*\*\*/)
+    expect(out).toMatch(/API_TOKEN/) // which variable appeared is the reviewable half
+  })
+
+  it('masks credentials inside a whole env block added at once', () => {
+    const paths = deepDiff(
+      { spec: {} },
+      { spec: { env: [{ name: 'LOG', value: 'info' }, { name: 'DB_PASSWORD', value: 'hunter2' }] } }
+    )
+    const out = renderUnifiedDiff([{ kind: 'Deployment', name: 'api', namespace: 'ns', changed: true, status: 'modified', paths }])
+    expect(out).not.toMatch(/hunter2/)
+    expect(out).toMatch(/DB_PASSWORD/)
+    expect(out).toMatch(/info/) // the harmless one is still shown
+  })
+})
+
+describe('isSecretField (fields that must stay readable)', () => {
+  // `owner` exists only to rescue the `{name, value}` pair. Consulted for every
+  // field it judges a resource by its own name, and isSecretName matches "auth"
+  // in a leaf - so `oauth-proxy` had its every field masked, image included.
+  it('does not mask a workload just because its name contains "auth"', () => {
+    const paths = deepDiff(
+      { spec: { containers: [{ name: 'auth', image: 'auth:1' }] } },
+      { spec: { containers: [{ name: 'auth', image: 'auth:2' }] } }
+    )
+    const out = renderUnifiedDiff([{ kind: 'Deployment', name: 'auth', namespace: 'ns', changed: true, status: 'modified', paths }])
+    expect(out).toMatch(/auth:1/)
+    expect(out).toMatch(/auth:2/)
+    expect(out).not.toMatch(/\*\*\*/)
+  })
+
+  it('leaves ordinary fields of an oauth-proxy readable', () => {
+    expect(isSecretField({ path: 'metadata.labels.version', owner: 'oauth-proxy' })).toBe(false)
+    expect(isSecretField({ path: 'spec.replicas', owner: 'oauth-proxy' })).toBe(false)
+  })
+
+  // A reference names *which* Secret, not what is in it. Masking it hides the
+  // most review-relevant part of the change and protects nothing.
+  it('leaves a reference to a Secret readable', () => {
+    expect(isSecretField({ path: 'spec.template.spec.containers[0].envFrom[0].secretRef.name' })).toBe(false)
+    expect(isSecretField({ path: 'spec.template.spec.volumes[0].secret.secretName' })).toBe(false)
+    expect(isSecretField({ path: 'spec.template.spec.containers[0].env[0].valueFrom.secretKeyRef.key' })).toBe(false)
+  })
+
+  it('still masks a value nested under a secret-named parent', () => {
+    expect(isSecretField({ path: 'spec.apiToken.value' })).toBe(true)
+    expect(isSecretField({ path: 'stringData.apiKey' })).toBe(true)
+  })
+})
+
+describe('src/diff.js as a reviewable file', () => {
+  // A literal NUL byte in a template literal made git report the whole module as
+  // `Bin ... bytes` (no diff body, so changes shipped unreviewed) and made grep
+  // skip it silently. Write separators as escapes.
+  it('contains no NUL byte', () => {
+    const source = readFileSync(new URL('../src/diff.js', import.meta.url))
+    expect(source.includes(0)).toBe(false)
   })
 })

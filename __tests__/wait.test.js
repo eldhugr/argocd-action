@@ -1,5 +1,10 @@
-import { describe, expect, it } from '@jest/globals'
-import { findPodFailures, isPriorOperation, ownedByScope, podFailureReason, waitForApp } from '../src/commands/wait.js'
+import { jest, describe, expect, it } from '@jest/globals'
+import * as core from '../__fixtures__/core.js'
+
+jest.unstable_mockModule('@actions/core', () => core)
+
+const { findPodFailures, isPriorOperation, ownedByScope, podFailureReason, readRolloutFailureOptions, waitForApp } =
+  await import('../src/commands/wait.js')
 
 /** A client whose getApp always returns the same canned application. */
 const clientReturning = (application) => ({ getApp: async () => application })
@@ -640,15 +645,50 @@ describe('waitForApp scoped to resources', () => {
     expect(status.scope.syncStatus).toBe('Synced')
   })
 
-  it('has nothing to wait on for a scoped resource that is not part of the app, and says so', async () => {
-    const lines = []
+  it('refuses to report success for a scope that matches nothing, and warns', async () => {
+    // aggregateScope([]) is Synced/Healthy, so an empty selection used to
+    // satisfy every condition and return "reached the desired state" having
+    // observed nothing - a typo in `resources` passing a job that waited on
+    // nothing at all.
+    core.warning.mockClear()
+    const promise = waitForApp(
+      clientReturning(appWith({})),
+      'app',
+      scopedOpts({ timeoutSeconds: 0, resources: [{ group: 'apps', kind: 'Deployment', name: 'typo' }] })
+    )
+    await expect(promise).rejects.toThrow(
+      /none of the selected resource\(s\) are part of the application: Deployment\/typo/
+    )
+    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/Deployment\/typo is not part of app/))
+  })
+
+  it('waits for a scoped resource that has not appeared in status.resources yet', async () => {
+    // The controller fills status.resources, so a freshly created resource can
+    // be absent for a poll or two. Blocking on an empty scope must not turn
+    // that into a failure - it clears itself as soon as the entry shows up.
+    const absent = {
+      status: {
+        operationState: { phase: 'Succeeded' },
+        sync: { status: 'OutOfSync' },
+        health: { status: 'Healthy' },
+        resources: []
+      }
+    }
+    const status = await waitForApp(clientWalking([absent, appWith({})]), 'app', scopedOpts())
+    expect(status.scope.resources).toEqual(['Deployment/ns/web'])
+  })
+
+  it('still succeeds on the resources that are present, warning about one that is not', async () => {
+    // A partly-matched scope is not vacuous: the wait has real evidence from
+    // the entry that is there, so it stands - but the absent one is annotated.
+    core.warning.mockClear()
     const status = await waitForApp(
       clientReturning(appWith({})),
       'app',
-      scopedOpts({ resources: [{ group: 'apps', kind: 'Deployment', name: 'typo' }], log: (m) => lines.push(m) })
+      scopedOpts({ resources: [web, { group: 'apps', kind: 'Deployment', name: 'gone' }] })
     )
-    expect(status.scope).toEqual({ syncStatus: 'Synced', healthStatus: 'Healthy', resources: [] })
-    expect(lines.join('\n')).toMatch(/Deployment\/typo is not part of app/)
+    expect(status.scope.resources).toEqual(['Deployment/ns/web'])
+    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/Deployment\/gone is not part of app/))
   })
 
   it('matches the namespace only when the scope names one', async () => {
@@ -671,15 +711,16 @@ describe('waitForApp scoped to resources', () => {
   })
 
   it('requires an exact group match, like ArgoCD selective sync', async () => {
-    const lines = []
-    // `Deployment:web` (core group) does not select apps/Deployment web.
-    const status = await waitForApp(
+    core.warning.mockClear()
+    // `Deployment:web` (core group) does not select apps/Deployment web, so the
+    // scope is empty and there is nothing for the wait to observe.
+    const promise = waitForApp(
       clientReturning(appWith({ status: 'OutOfSync' })),
       'app',
-      scopedOpts({ resources: [{ group: '', kind: 'Deployment', name: 'web' }], log: (m) => lines.push(m) })
+      scopedOpts({ timeoutSeconds: 0, resources: [{ group: '', kind: 'Deployment', name: 'web' }] })
     )
-    expect(status.scope.resources).toEqual([])
-    expect(lines.join('\n')).toMatch(/not part of app/)
+    await expect(promise).rejects.toThrow(/none of the selected resource\(s\) are part of the application/)
+    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/not part of app/))
   })
 
   it('keeps the operation check app-level', async () => {
@@ -869,5 +910,92 @@ describe('waitForApp prior operation', () => {
     const app = rolling({ phase: 'Running', message: 'waiting for healthy state of apps/Deployment/web', startedAt: T('10', '00') })
     const promise = waitForApp(clientReturning(app), 'app', waitOpts())
     await expect(promise).rejects.toThrow(/waiting for healthy state/)
+  })
+})
+
+describe('ignore-degraded-kinds is scoped to the Degraded fail-fast', () => {
+  // The list declares which kinds are not a *rollout* failure. It says nothing
+  // about why ArgoCD failed an operation, and filtering the operation-failure
+  // detail by it stripped the only resource that explained the failure, leaving
+  // a bare phase.
+  it('does not filter the operation-failure detail', async () => {
+    const app = {
+      status: {
+        operationState: { phase: 'Failed', message: 'one or more objects failed to apply' },
+        sync: { status: 'OutOfSync' },
+        health: { status: 'Healthy' },
+        resources: [
+          {
+            group: 'autoscaling',
+            kind: 'HorizontalPodAutoscaler',
+            namespace: 'ns',
+            name: 'web',
+            status: 'OutOfSync',
+            health: { status: 'Degraded', message: 'hpa could not be applied' }
+          }
+        ]
+      }
+    }
+    const promise = waitForApp(
+      clientReturning(app),
+      'app',
+      // forSync keeps the wait unsatisfied, so the operation fail-fast is
+      // reached rather than the app being declared done with nothing pending.
+      opts({ forSync: true, ignoreDegradedKinds: ['HorizontalPodAutoscaler'] })
+    )
+    await expect(promise).rejects.toThrow(/Operation failed for app/)
+    await expect(promise).rejects.toThrow(/hpa could not be applied/)
+  })
+})
+
+describe('readRolloutFailureOptions', () => {
+  const inputs = (map) => core.getInput.mockImplementation((name) => map[name] ?? '')
+
+  it('warns when the grace exceeds the timeout, so the fail-fast can never fire', () => {
+    core.warning.mockClear()
+    inputs({ 'degraded-grace': '120', timeout: '60' })
+    expect(readRolloutFailureOptions().degradedGraceMs).toBe(120000)
+    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/can never fire/))
+  })
+
+  it('stays quiet when the grace equals the timeout, which still fires', () => {
+    // The Degraded abort is evaluated before the deadline check, so on the poll
+    // where both come due the abort wins - `>=` called that dead config.
+    core.warning.mockClear()
+    inputs({ 'degraded-grace': '60', timeout: '60' })
+    readRolloutFailureOptions()
+    expect(core.warning).not.toHaveBeenCalled()
+  })
+
+  it('stays quiet for a grace inside the timeout', () => {
+    core.warning.mockClear()
+    inputs({ 'degraded-grace': '30', timeout: '600' })
+    readRolloutFailureOptions()
+    expect(core.warning).not.toHaveBeenCalled()
+  })
+
+  it('stays quiet when the fail-fast is off entirely', () => {
+    core.warning.mockClear()
+    inputs({ 'degraded-grace': '120', timeout: '60', 'fail-on-rollout-failure': 'false' })
+    readRolloutFailureOptions()
+    expect(core.warning).not.toHaveBeenCalled()
+  })
+
+  it('aborts rather than timing out when the grace equals the timeout', async () => {
+    // The behavioural half of the comparison above: both come due on the same
+    // poll and the Degraded abort, checked first, is what fires.
+    const degraded = {
+      status: {
+        operationState: { phase: 'Succeeded' },
+        sync: { status: 'Synced' },
+        health: { status: 'Degraded' }
+      }
+    }
+    const promise = waitForApp(
+      { getApp: async () => degraded, getResourceTree: async () => ({ nodes: [] }) },
+      'app',
+      opts({ forHealth: true, timeoutSeconds: 0.03, degradedGraceMs: 30, intervalMs: 5 })
+    )
+    await expect(promise).rejects.toThrow(/Rollout Degraded for app/)
   })
 })

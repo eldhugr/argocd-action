@@ -28,7 +28,8 @@ const ALWAYS_RETRY_STATUS = new Set([429, 502, 503])
 
 /**
  * Ambiguous statuses: the backend may well have received the request and acted
- * on it, so they are retried for idempotent methods only. A 504 in particular
+ * on it, so they are retried only for requests marked idempotent - by method,
+ * or explicitly by a caller whose POST has nothing to duplicate. A 504 in particular
  * means the upstream *did* take the request and was merely slow to answer -
  * retrying `POST /sync` on one can trigger a second sync operation. A 500 is
  * the same bet from the other direction: the handler ran and then failed.
@@ -112,9 +113,11 @@ async function fetchWithRetry(url, init, opts = {}) {
     timeoutMs = DEFAULT_TIMEOUT_MS,
     maxRetries = DEFAULT_MAX_RETRIES,
     retryBaseMs = DEFAULT_RETRY_BASE_MS,
+    // Whether re-sending is safe. Defaults to what the method implies, which a
+    // caller can override for a POST that has no side effect to duplicate.
+    idempotent = isIdempotent(method),
     label
   } = opts
-  const idempotent = isIdempotent(method)
   const what = label || `${method} ${url}`
   for (let attempt = 0; ; attempt++) {
     let res
@@ -182,6 +185,12 @@ export class ArgoClient {
   }) {
     if (insecure) disableTlsVerification()
     if (!idToken) throw new Error('OIDC login requires a GitHub ID token.')
+    // Registered here, before the request that carries it as `subject_token`:
+    // GitHub has no way to know a token it minted through getIDToken is a
+    // credential, and a failed exchange throws with the Dex response body in
+    // the message. Masking it only on the success path left it unredacted for
+    // exactly the run that prints an error.
+    core.setSecret(idToken)
 
     const params = new URLSearchParams({
       connector_id: connectorId,
@@ -204,7 +213,10 @@ export class ArgoClient {
         },
         body: params.toString()
       },
-      { method: 'POST', label: 'POST /api/dex/token' }
+      // Safe to retry despite being a POST: a token exchange creates no
+      // server-side state worth duplicating, unlike POST /sync. It is also the
+      // first request of every run, so it is the one that meets a cold ingress.
+      { method: 'POST', idempotent: true, label: 'POST /api/dex/token' }
     )
     if (!res.ok) {
       const body = await res.text()
@@ -215,9 +227,8 @@ export class ArgoClient {
       throw new Error('OIDC token exchange succeeded but no access_token was returned.')
     }
     // Minted here, so GitHub has no way to know it is a credential: register it
-    // before it can reach a log line or an error message. The subject ID token
-    // is one too, and is equally unknown to the runner's masking.
-    core.setSecret(idToken)
+    // before it can reach a log line or an error message. (The subject ID token
+    // is one too, and was registered above, ahead of the request.)
     core.setSecret(data.access_token)
     return new ArgoClient({ baseUrl, token: data.access_token, insecure, appNamespace })
   }
@@ -232,7 +243,9 @@ export class ArgoClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password })
       },
-      { method: 'POST', label: 'POST /api/v1/session' }
+      // Retryable for the same reason as the token exchange above: issuing a
+      // second session leaves nothing behind that the first did not.
+      { method: 'POST', idempotent: true, label: 'POST /api/v1/session' }
     )
     if (!res.ok) {
       const body = await res.text()

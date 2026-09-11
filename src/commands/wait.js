@@ -108,6 +108,17 @@ function evaluate(app, { forSync, forHealth, forOperation, resources = [], ignor
   const effectiveHealth = scope ? scope.healthStatus : healthStatus
 
   if (scoped) {
+    // A scope that matches nothing satisfies every condition vacuously -
+    // aggregateScope([]) is Synced/Healthy and no per-resource reason is added -
+    // so the wait would report the desired state reached having observed
+    // nothing at all. That is how a typo in `resources` turns a selective sync
+    // that touched nothing into a green job. Keep waiting instead: the
+    // controller fills `status.resources`, so a freshly created resource may
+    // take a poll or two to appear and this clears itself when the scope is
+    // right, and times out naming the entries when it is not.
+    if (selected.length === 0) {
+      reasons.push(`none of the selected resource(s) are part of the application: ${resources.map(resourceId).join(', ')}`)
+    }
     // Per-resource reasons, so a timeout names the resource that held it up.
     // As in aggregateScope, an entry with no sync status / no health has
     // nothing to wait on for that condition.
@@ -388,16 +399,6 @@ export async function waitForApp(client, app, {
   // Reset to null whenever the app is seen in any other state.
   let degradedSince = null
   const graceSeconds = Math.round(degradedGraceMs / 1000)
-  // A grace the deadline always beats makes `fail-on-rollout-failure` dead
-  // config: the wait ends in a plain timeout and the abort never fires. Not an
-  // error (the wait still fails, just later and less precisely), but silent
-  // until you wonder why the fail-fast you enabled never did anything.
-  if (failOnRolloutFailure && forHealth && degradedGraceMs > 0 && degradedGraceMs >= timeoutSeconds * 1000) {
-    core.warning(
-      `degraded-grace (${graceSeconds}s) is not shorter than timeout (${timeoutSeconds}s), so the Degraded ` +
-        `fail-fast for ${app} can never fire - it will time out instead. Lower degraded-grace or raise timeout.`
-    )
-  }
   // Timestamp of the last resource-tree fetch, to throttle it below the poll
   // interval. Seeded to now so the first fetch waits one podCheckIntervalMs.
   let lastPodCheck = Date.now()
@@ -427,7 +428,10 @@ export async function waitForApp(client, app, {
         if (missingReported.has(id)) continue
         if (!(application.status?.resources || []).some((res) => matchesResource(res, [r]))) {
           missingReported.add(id)
-          log(`${id} is not part of ${app} (missing, or already pruned) - nothing to wait on for it.`)
+          // A warning, not info: a scoped entry that is not there is either a
+          // typo or a resource that has gone, and both are worth an annotation
+          // rather than a line buried in the job log.
+          core.warning(`${id} is not part of ${app} (missing, or already pruned) - nothing to wait on for it.`)
         }
       }
     }
@@ -456,7 +460,11 @@ export async function waitForApp(client, app, {
     // A finished-but-failed operation is a reliable terminal signal, so abort
     // at once.
     if (ev.operationFailed) {
-      const detail = problems({ ignoreDegradedKinds }).join('; ') || ev.operationMessage || ev.opPhase
+      // No ignoreDegradedKinds here: the list declares which kinds are not a
+      // *rollout* failure, and says nothing about why ArgoCD failed an
+      // operation. Filtering by it strips the resource that explains the
+      // failure and leaves the bare phase.
+      const detail = problems().join('; ') || ev.operationMessage || ev.opPhase
       throw new Error(`Operation failed for ${app}: ${detail}`)
     }
 
@@ -515,7 +523,9 @@ export async function waitForApp(client, app, {
         const tripped = [...next.entries()].find(([, v]) => v.count >= (POD_FAIL_THRESHOLD[v.cls] || 3))
         if (tripped) {
           const [podName, v] = tripped
-          const detail = problems({ ignoreDegradedKinds }).join('; ')
+          // As with the operation abort above, the ignore list does not apply:
+          // a Pod that cannot start is not the noise that list exists to quiet.
+          const detail = problems().join('; ')
           throw new Error(`Pod ${podName} for ${app} is not starting: ${v.reason}${detail ? ` - ${detail}` : ''}.`)
         }
       }
@@ -559,16 +569,35 @@ export function warnMalformedKinds(kinds) {
  * apart on them.
  */
 export function readRolloutFailureOptions() {
+  const failOnRolloutFailure = parseBool(core.getInput('fail-on-rollout-failure'), true)
+  // allowZero: 0 is a real choice here - it restores the old "abort on the
+  // second consecutive Degraded poll" behaviour - not a typo to correct.
+  const degradedGraceMs =
+    parseNumber(core.getInput('degraded-grace'), DEGRADED_GRACE_MS / 1000, {
+      allowZero: true,
+      name: 'degraded-grace'
+    }) * 1000
+  // A grace the deadline can never let expire makes `fail-on-rollout-failure`
+  // dead config: the wait ends in a plain timeout and the abort never fires.
+  // Not an error (the wait still fails, just later and less precisely), but
+  // silent until you wonder why the fail-fast you enabled never did anything.
+  // Strictly greater: the Degraded abort is evaluated before the deadline
+  // check, so at an equal grace and timeout it still fires on the poll where
+  // both come due. Checked here rather than in waitForApp because it is a
+  // property of the inputs, read once, not of each application - a parallel
+  // deploy of eight would otherwise warn eight times about one setting.
+  if (failOnRolloutFailure && parseBool(core.getInput('wait-for-health'), true) && degradedGraceMs > 0 &&
+      degradedGraceMs > parseNumber(core.getInput('timeout'), 600) * 1000) {
+    core.warning(
+      `degraded-grace (${Math.round(degradedGraceMs / 1000)}s) exceeds timeout ` +
+        `(${parseNumber(core.getInput('timeout'), 600)}s), so the Degraded fail-fast can never fire - the wait ` +
+        'will time out instead. Lower degraded-grace or raise timeout.'
+    )
+  }
   return {
-    failOnRolloutFailure: parseBool(core.getInput('fail-on-rollout-failure'), true),
+    failOnRolloutFailure,
     ignoreDegradedKinds: warnMalformedKinds(parseList(core.getInput('ignore-degraded-kinds'))),
-    // allowZero: 0 is a real choice here - it restores the old "abort on the
-    // second consecutive Degraded poll" behaviour - not a typo to correct.
-    degradedGraceMs:
-      parseNumber(core.getInput('degraded-grace'), DEGRADED_GRACE_MS / 1000, {
-        allowZero: true,
-        name: 'degraded-grace'
-      }) * 1000
+    degradedGraceMs
   }
 }
 

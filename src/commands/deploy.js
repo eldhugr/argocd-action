@@ -168,6 +168,15 @@ async function deployOne(client, app, settings) {
   // 3. Rendered diff → sync. No diff → restart the chosen workloads (if any),
   //    otherwise nothing: the app is already in its desired state.
   //
+  //    A "no diff" computed against stale state is not evidence there is nothing
+  //    to do - the refresh simply did not land in time - so it syncs as well: an
+  //    ArgoCD sync of an already-converged app is a no-op, while trusting the
+  //    stale diff is how a deploy silently ships nothing. That belongs in the
+  //    first branch, ahead of `restart`, rather than in a fallback after it:
+  //    with `restart` set, a stale no-diff would otherwise restart the workload
+  //    against the *old* spec and report `restarted`, and the new image would
+  //    never be synced at all - the very case the check exists to catch.
+  //
   //    `waitOn` is the set of resources the wait below is scoped to. A full sync
   //    and a no-op leave it empty (wait on the whole app). A selective sync
   //    (`resources`) and a restart only touch some resources, so only those are
@@ -181,8 +190,12 @@ async function deployOne(client, app, settings) {
   //    the snapshot is ours.
   const priorOperation = (await client.getApp(app)).status?.operationState
   let waitOn = []
-  if (diff.hasDiff) {
-    log(`Syncing ${app}...`)
+  if (diff.hasDiff || !diff.refreshed) {
+    log(
+      diff.hasDiff
+        ? `Syncing ${app}...`
+        : `No diff for ${app}, but the refresh did not complete - syncing rather than trusting a stale diff.`
+    )
     await client.sync(app, settings.syncBody)
     result.action = 'sync'
     waitOn = settings.syncBody.resources || []
@@ -190,15 +203,6 @@ async function deployOne(client, app, settings) {
     const restarted = await restartResources(client, app, { kinds: settings.restartKinds, log })
     result.action = `restart(${restarted.length})`
     waitOn = restarted
-  } else if (!diff.refreshed) {
-    // "No diff" that was computed against stale state is not evidence there is
-    // nothing to do - the refresh simply did not land in time. Taking the
-    // no-diff branch here is how a deploy silently ships nothing, so sync
-    // instead: an ArgoCD sync of an already-converged app is a no-op.
-    log(`No diff for ${app}, but the refresh did not complete - syncing rather than trusting a stale diff.`)
-    await client.sync(app, settings.syncBody)
-    result.action = 'sync'
-    waitOn = settings.syncBody.resources || []
   } else {
     log(`No diff for ${app} - nothing to do.`)
     result.action = 'none'

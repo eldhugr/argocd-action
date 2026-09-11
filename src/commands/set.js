@@ -168,6 +168,17 @@ export async function setParameters(client, app, { parameters, unsetParameters, 
     )
   }
 
+  // Arm GitHub's redaction before anything can transmit or print these values.
+  // The PUT below sends them, and a rejected spec comes back as an ArgoApiError
+  // carrying ArgoCD's own message - which routinely echoes the rendered helm
+  // invocation - into core.error, the step summary and the `results` output.
+  // Registering them alongside the log lines at the end of this function arms
+  // it only once the write has already succeeded, i.e. never on the path that
+  // actually prints a value.
+  for (const { name, value } of params) {
+    if (value && isSecretName(name)) core.setSecret(value)
+  }
+
   for (let attempt = 1; ; attempt++) {
     const application = await client.getApp(app)
     const spec = application.spec
@@ -195,11 +206,8 @@ export async function setParameters(client, app, { parameters, unsetParameters, 
   }
 
   for (const { name, value } of params) {
-    // Secret-looking values are registered so GitHub redacts them everywhere in
-    // the logs, and shown masked here too.
-    const secret = isSecretName(name)
-    if (secret && value) core.setSecret(value)
-    log(`set ${name}=${secret ? MASK : value}`)
+    // Already registered with the runner above; shown masked here too.
+    log(`set ${name}=${isSecretName(name) ? MASK : value}`)
   }
   for (const name of unset) {
     log(`unset ${name}`)

@@ -29792,7 +29792,8 @@ const ALWAYS_RETRY_STATUS = new Set([429, 502, 503]);
 
 /**
  * Ambiguous statuses: the backend may well have received the request and acted
- * on it, so they are retried for idempotent methods only. A 504 in particular
+ * on it, so they are retried only for requests marked idempotent - by method,
+ * or explicitly by a caller whose POST has nothing to duplicate. A 504 in particular
  * means the upstream *did* take the request and was merely slow to answer -
  * retrying `POST /sync` on one can trigger a second sync operation. A 500 is
  * the same bet from the other direction: the handler ran and then failed.
@@ -29876,9 +29877,11 @@ async function fetchWithRetry(url, init, opts = {}) {
     timeoutMs = DEFAULT_TIMEOUT_MS,
     maxRetries = DEFAULT_MAX_RETRIES,
     retryBaseMs = DEFAULT_RETRY_BASE_MS,
+    // Whether re-sending is safe. Defaults to what the method implies, which a
+    // caller can override for a POST that has no side effect to duplicate.
+    idempotent = isIdempotent(method),
     label
   } = opts;
-  const idempotent = isIdempotent(method);
   const what = label || `${method} ${url}`;
   for (let attempt = 0; ; attempt++) {
     let res;
@@ -29946,6 +29949,12 @@ class ArgoClient {
   }) {
     if (insecure) disableTlsVerification();
     if (!idToken) throw new Error('OIDC login requires a GitHub ID token.')
+    // Registered here, before the request that carries it as `subject_token`:
+    // GitHub has no way to know a token it minted through getIDToken is a
+    // credential, and a failed exchange throws with the Dex response body in
+    // the message. Masking it only on the success path left it unredacted for
+    // exactly the run that prints an error.
+    setSecret(idToken);
 
     const params = new URLSearchParams({
       connector_id: connectorId,
@@ -29968,7 +29977,10 @@ class ArgoClient {
         },
         body: params.toString()
       },
-      { method: 'POST', label: 'POST /api/dex/token' }
+      // Safe to retry despite being a POST: a token exchange creates no
+      // server-side state worth duplicating, unlike POST /sync. It is also the
+      // first request of every run, so it is the one that meets a cold ingress.
+      { method: 'POST', idempotent: true, label: 'POST /api/dex/token' }
     );
     if (!res.ok) {
       const body = await res.text();
@@ -29979,9 +29991,8 @@ class ArgoClient {
       throw new Error('OIDC token exchange succeeded but no access_token was returned.')
     }
     // Minted here, so GitHub has no way to know it is a credential: register it
-    // before it can reach a log line or an error message. The subject ID token
-    // is one too, and is equally unknown to the runner's masking.
-    setSecret(idToken);
+    // before it can reach a log line or an error message. (The subject ID token
+    // is one too, and was registered above, ahead of the request.)
     setSecret(data.access_token);
     return new ArgoClient({ baseUrl, token: data.access_token, insecure, appNamespace })
   }
@@ -29996,7 +30007,9 @@ class ArgoClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password })
       },
-      { method: 'POST', label: 'POST /api/v1/session' }
+      // Retryable for the same reason as the token exchange above: issuing a
+      // second session leaves nothing behind that the first did not.
+      { method: 'POST', idempotent: true, label: 'POST /api/v1/session' }
     );
     if (!res.ok) {
       const body = await res.text();
@@ -30437,6 +30450,17 @@ async function setParameters(client, app, { parameters, unsetParameters, kustomi
     )
   }
 
+  // Arm GitHub's redaction before anything can transmit or print these values.
+  // The PUT below sends them, and a rejected spec comes back as an ArgoApiError
+  // carrying ArgoCD's own message - which routinely echoes the rendered helm
+  // invocation - into core.error, the step summary and the `results` output.
+  // Registering them alongside the log lines at the end of this function arms
+  // it only once the write has already succeeded, i.e. never on the path that
+  // actually prints a value.
+  for (const { name, value } of params) {
+    if (value && isSecretName(name)) setSecret(value);
+  }
+
   for (let attempt = 1; ; attempt++) {
     const application = await client.getApp(app);
     const spec = application.spec;
@@ -30464,11 +30488,8 @@ async function setParameters(client, app, { parameters, unsetParameters, kustomi
   }
 
   for (const { name, value } of params) {
-    // Secret-looking values are registered so GitHub redacts them everywhere in
-    // the logs, and shown masked here too.
-    const secret = isSecretName(name);
-    if (secret && value) setSecret(value);
-    log(`set ${name}=${secret ? MASK : value}`);
+    // Already registered with the runner above; shown masked here too.
+    log(`set ${name}=${isSecretName(name) ? MASK : value}`);
   }
   for (const name of unset) {
     log(`unset ${name}`);
@@ -30649,7 +30670,7 @@ function imageChanges(resources = []) {
       const before = typeof p.before === 'string' ? p.before : '';
       const after = typeof p.after === 'string' ? p.after : '';
       if (!before && !after) continue
-      const key = `${before} ${after}`;
+      const key = `${before}\u0000${after}`;
       if (seen.has(key)) continue
       seen.add(key);
       changes.push({ before, after });
@@ -30688,18 +30709,81 @@ function oneLine(value, cap = VALUE_CAP) {
 }
 
 /**
+ * Path segments whose children name a *reference* to a secret rather than a
+ * secret: `secretRef.name` is which Secret a workload mounts, `secretKeyRef.key`
+ * which key of it. Masking those hides the most review-relevant part of a change
+ * - that a workload was repointed from `db-creds-v1` to `db-creds-v2` - while
+ * protecting nothing, since the value itself lives in the Secret and never
+ * appears in this diff.
+ */
+const REFERENCE_PARENTS = new Set([
+  'secret',
+  'secretref',
+  'secretkeyref',
+  'configmap',
+  'configmapref',
+  'configmapkeyref'
+]);
+
+/** The last and second-to-last `.` segments of a field path, array index stripped. */
+function pathSegments(path) {
+  const segments = String(path).split('.');
+  return {
+    leaf: segments[segments.length - 1] || '',
+    parent: (segments[segments.length - 2] || '').replace(/\[\d+\]$/, '').toLowerCase()
+  }
+}
+
+/**
  * Should this field's value be masked? True for every field of a `Secret`, and
- * for any field whose own path or owning name looks like a credential.
+ * for any field whose own path looks like a credential.
  *
  * Resource kind alone is not enough: a `Secret`'s values are masked, but the
  * same credential passed to a Deployment as `env: [{name: API_TOKEN, value:
  * ...}]` is an ordinary field of an ordinary resource, and with `unified-diff`
  * it would otherwise be printed verbatim into the job log and step summary.
- * `owner` (the sibling `name`, carried down by deepDiff) is what catches that;
- * `path` catches the cases that name themselves, like `...secretKeyRef.key`.
+ *
+ * `owner` (the sibling `name`, carried down by deepDiff) is what catches that,
+ * and it is consulted for the `value` half of a `{name, value}` pair and nowhere
+ * else - the one case it was introduced for. Applied to every field it judges a
+ * resource by its own name instead: `isSecretName` matches "auth" in a leaf, so
+ * a Deployment called `oauth-proxy` had its every field masked, image tag and
+ * commit SHA included, while the summary's Details cell went on printing the
+ * real images from `imageChanges`.
  */
 function isSecretField({ path = '', owner = '' } = {}) {
-  return isSecretName(owner) || isSecretName(path)
+  const { leaf, parent } = pathSegments(path);
+  if (REFERENCE_PARENTS.has(parent)) return false
+  if (leaf === 'value' && isSecretName(owner)) return true
+  return isSecretName(path)
+}
+
+/**
+ * Mask credential values *inside* a composite value before it is rendered.
+ *
+ * isSecretField judges a field by its own identity, which works only once the
+ * diff has descended to the leaf. A newly *added* EnvVar does not get that far:
+ * deepDiff emits the whole `{name, value}` object as one `added` entry (there is
+ * no sibling field to read a name from, because the sibling is inside the value),
+ * and a whole `env: [...]` key can arrive the same way. Both used to render
+ * verbatim - so the masking held for a credential whose value changed and failed
+ * for one that was introduced, which is the more common direction.
+ *
+ * Redacting in place rather than masking the entire composite keeps the half
+ * that matters for review, which variable was added, and drops only its value.
+ */
+function redactValues(value, parentKey = '') {
+  if (REFERENCE_PARENTS.has(parentKey)) return value
+  if (Array.isArray(value)) return value.map((v) => redactValues(v, parentKey))
+  if (!isObject(value)) return value
+  const named = typeof value.name === 'string' && isSecretName(value.name);
+  const out = {};
+  for (const [key, v] of Object.entries(value)) {
+    if (key === 'value' && named) out[key] = SECRET_MASK;
+    else if (isSecretName(key)) out[key] = SECRET_MASK;
+    else out[key] = redactValues(v, key.toLowerCase());
+  }
+  return out
 }
 
 /**
@@ -30708,7 +30792,7 @@ function isSecretField({ path = '', owner = '' } = {}) {
  * Shared by the unified summary renderer and the `diff` command's job log.
  */
 function renderFieldValue(value, { secret = false } = {}) {
-  return secret ? SECRET_MASK : oneLine(formatValue(value))
+  return secret ? SECRET_MASK : oneLine(formatValue(redactValues(value)))
 }
 
 /**
@@ -30996,6 +31080,17 @@ function evaluate(app, { forSync, forHealth, forOperation, resources = [], ignor
   const effectiveHealth = scope ? scope.healthStatus : healthStatus;
 
   if (scoped) {
+    // A scope that matches nothing satisfies every condition vacuously -
+    // aggregateScope([]) is Synced/Healthy and no per-resource reason is added -
+    // so the wait would report the desired state reached having observed
+    // nothing at all. That is how a typo in `resources` turns a selective sync
+    // that touched nothing into a green job. Keep waiting instead: the
+    // controller fills `status.resources`, so a freshly created resource may
+    // take a poll or two to appear and this clears itself when the scope is
+    // right, and times out naming the entries when it is not.
+    if (selected.length === 0) {
+      reasons.push(`none of the selected resource(s) are part of the application: ${resources.map(resourceId).join(', ')}`);
+    }
     // Per-resource reasons, so a timeout names the resource that held it up.
     // As in aggregateScope, an entry with no sync status / no health has
     // nothing to wait on for that condition.
@@ -31276,16 +31371,6 @@ async function waitForApp(client, app, {
   // Reset to null whenever the app is seen in any other state.
   let degradedSince = null;
   const graceSeconds = Math.round(degradedGraceMs / 1000);
-  // A grace the deadline always beats makes `fail-on-rollout-failure` dead
-  // config: the wait ends in a plain timeout and the abort never fires. Not an
-  // error (the wait still fails, just later and less precisely), but silent
-  // until you wonder why the fail-fast you enabled never did anything.
-  if (failOnRolloutFailure && forHealth && degradedGraceMs > 0 && degradedGraceMs >= timeoutSeconds * 1000) {
-    warning(
-      `degraded-grace (${graceSeconds}s) is not shorter than timeout (${timeoutSeconds}s), so the Degraded ` +
-        `fail-fast for ${app} can never fire - it will time out instead. Lower degraded-grace or raise timeout.`
-    );
-  }
   // Timestamp of the last resource-tree fetch, to throttle it below the poll
   // interval. Seeded to now so the first fetch waits one podCheckIntervalMs.
   let lastPodCheck = Date.now();
@@ -31315,7 +31400,10 @@ async function waitForApp(client, app, {
         if (missingReported.has(id)) continue
         if (!(application.status?.resources || []).some((res) => matchesResource(res, [r]))) {
           missingReported.add(id);
-          log(`${id} is not part of ${app} (missing, or already pruned) - nothing to wait on for it.`);
+          // A warning, not info: a scoped entry that is not there is either a
+          // typo or a resource that has gone, and both are worth an annotation
+          // rather than a line buried in the job log.
+          warning(`${id} is not part of ${app} (missing, or already pruned) - nothing to wait on for it.`);
         }
       }
     }
@@ -31344,7 +31432,11 @@ async function waitForApp(client, app, {
     // A finished-but-failed operation is a reliable terminal signal, so abort
     // at once.
     if (ev.operationFailed) {
-      const detail = problems({ ignoreDegradedKinds }).join('; ') || ev.operationMessage || ev.opPhase;
+      // No ignoreDegradedKinds here: the list declares which kinds are not a
+      // *rollout* failure, and says nothing about why ArgoCD failed an
+      // operation. Filtering by it strips the resource that explains the
+      // failure and leaves the bare phase.
+      const detail = problems().join('; ') || ev.operationMessage || ev.opPhase;
       throw new Error(`Operation failed for ${app}: ${detail}`)
     }
 
@@ -31403,7 +31495,9 @@ async function waitForApp(client, app, {
         const tripped = [...next.entries()].find(([, v]) => v.count >= (POD_FAIL_THRESHOLD[v.cls] || 3));
         if (tripped) {
           const [podName, v] = tripped;
-          const detail = problems({ ignoreDegradedKinds }).join('; ');
+          // As with the operation abort above, the ignore list does not apply:
+          // a Pod that cannot start is not the noise that list exists to quiet.
+          const detail = problems().join('; ');
           throw new Error(`Pod ${podName} for ${app} is not starting: ${v.reason}${detail ? ` - ${detail}` : ''}.`)
         }
       }
@@ -31447,16 +31541,35 @@ function warnMalformedKinds(kinds) {
  * apart on them.
  */
 function readRolloutFailureOptions() {
+  const failOnRolloutFailure = parseBool(getInput('fail-on-rollout-failure'), true);
+  // allowZero: 0 is a real choice here - it restores the old "abort on the
+  // second consecutive Degraded poll" behaviour - not a typo to correct.
+  const degradedGraceMs =
+    parseNumber(getInput('degraded-grace'), DEGRADED_GRACE_MS / 1000, {
+      allowZero: true,
+      name: 'degraded-grace'
+    }) * 1000;
+  // A grace the deadline can never let expire makes `fail-on-rollout-failure`
+  // dead config: the wait ends in a plain timeout and the abort never fires.
+  // Not an error (the wait still fails, just later and less precisely), but
+  // silent until you wonder why the fail-fast you enabled never did anything.
+  // Strictly greater: the Degraded abort is evaluated before the deadline
+  // check, so at an equal grace and timeout it still fires on the poll where
+  // both come due. Checked here rather than in waitForApp because it is a
+  // property of the inputs, read once, not of each application - a parallel
+  // deploy of eight would otherwise warn eight times about one setting.
+  if (failOnRolloutFailure && parseBool(getInput('wait-for-health'), true) && degradedGraceMs > 0 &&
+      degradedGraceMs > parseNumber(getInput('timeout'), 600) * 1000) {
+    warning(
+      `degraded-grace (${Math.round(degradedGraceMs / 1000)}s) exceeds timeout ` +
+        `(${parseNumber(getInput('timeout'), 600)}s), so the Degraded fail-fast can never fire - the wait ` +
+        'will time out instead. Lower degraded-grace or raise timeout.'
+    );
+  }
   return {
-    failOnRolloutFailure: parseBool(getInput('fail-on-rollout-failure'), true),
+    failOnRolloutFailure,
     ignoreDegradedKinds: warnMalformedKinds(parseList(getInput('ignore-degraded-kinds'))),
-    // allowZero: 0 is a real choice here - it restores the old "abort on the
-    // second consecutive Degraded poll" behaviour - not a typo to correct.
-    degradedGraceMs:
-      parseNumber(getInput('degraded-grace'), DEGRADED_GRACE_MS / 1000, {
-        allowZero: true,
-        name: 'degraded-grace'
-      }) * 1000
+    degradedGraceMs
   }
 }
 
@@ -31871,6 +31984,15 @@ async function deployOne(client, app, settings) {
   // 3. Rendered diff → sync. No diff → restart the chosen workloads (if any),
   //    otherwise nothing: the app is already in its desired state.
   //
+  //    A "no diff" computed against stale state is not evidence there is nothing
+  //    to do - the refresh simply did not land in time - so it syncs as well: an
+  //    ArgoCD sync of an already-converged app is a no-op, while trusting the
+  //    stale diff is how a deploy silently ships nothing. That belongs in the
+  //    first branch, ahead of `restart`, rather than in a fallback after it:
+  //    with `restart` set, a stale no-diff would otherwise restart the workload
+  //    against the *old* spec and report `restarted`, and the new image would
+  //    never be synced at all - the very case the check exists to catch.
+  //
   //    `waitOn` is the set of resources the wait below is scoped to. A full sync
   //    and a no-op leave it empty (wait on the whole app). A selective sync
   //    (`resources`) and a restart only touch some resources, so only those are
@@ -31884,8 +32006,12 @@ async function deployOne(client, app, settings) {
   //    the snapshot is ours.
   const priorOperation = (await client.getApp(app)).status?.operationState;
   let waitOn = [];
-  if (diff.hasDiff) {
-    log(`Syncing ${app}...`);
+  if (diff.hasDiff || !diff.refreshed) {
+    log(
+      diff.hasDiff
+        ? `Syncing ${app}...`
+        : `No diff for ${app}, but the refresh did not complete - syncing rather than trusting a stale diff.`
+    );
     await client.sync(app, settings.syncBody);
     result.action = 'sync';
     waitOn = settings.syncBody.resources || [];
@@ -31893,15 +32019,6 @@ async function deployOne(client, app, settings) {
     const restarted = await restartResources(client, app, { kinds: settings.restartKinds, log });
     result.action = `restart(${restarted.length})`;
     waitOn = restarted;
-  } else if (!diff.refreshed) {
-    // "No diff" that was computed against stale state is not evidence there is
-    // nothing to do - the refresh simply did not land in time. Taking the
-    // no-diff branch here is how a deploy silently ships nothing, so sync
-    // instead: an ArgoCD sync of an already-converged app is a no-op.
-    log(`No diff for ${app}, but the refresh did not complete - syncing rather than trusting a stale diff.`);
-    await client.sync(app, settings.syncBody);
-    result.action = 'sync';
-    waitOn = settings.syncBody.resources || [];
   } else {
     log(`No diff for ${app} - nothing to do.`);
     result.action = 'none';

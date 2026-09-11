@@ -153,7 +153,7 @@ inputs:
     description: 'List of application names to deploy with the same settings - a JSON array of names (e.g. ["app.stage.comments","app.dev.comments"]) or a newline/comma-separated list. Takes precedence over `application` (command: deploy)'
     required: false
   restart:
-    description: 'When there is no rendered diff, restart these workloads instead of doing nothing. `false` (default, off) or an explicit kind / comma-separated kinds, e.g. `Deployment`, `StatefulSet`, or `Deployment,StatefulSet`. The wait after a restart is scoped to the restarted workloads: only their sync/health is checked, not the whole application (command: deploy)'
+    description: 'When there is no rendered diff, restart these workloads instead of doing nothing. `false` (default, off) or an explicit kind / comma-separated kinds, e.g. `Deployment`, `StatefulSet`, or `Deployment,StatefulSet`. The wait after a restart is scoped to the restarted workloads: only their sync/health is checked, not the whole application. A no-diff whose refresh did not complete in time is synced rather than restarted, since a diff against stale state is not evidence there is nothing to deploy (command: deploy)'
     required: false
     default: 'false'
   parallel:
