@@ -7,21 +7,15 @@ const { normalizeBaseUrl, parseBool, parseNumber, resolveConfig } = await import
 
 describe('normalizeBaseUrl', () => {
   it('adds https scheme', () => {
-    expect(normalizeBaseUrl('argocd.example.com')).toBe(
-      'https://argocd.example.com'
-    )
+    expect(normalizeBaseUrl('argocd.example.com')).toBe('https://argocd.example.com')
   })
 
   it('keeps existing scheme', () => {
-    expect(normalizeBaseUrl('http://localhost:8080')).toBe(
-      'http://localhost:8080'
-    )
+    expect(normalizeBaseUrl('http://localhost:8080')).toBe('http://localhost:8080')
   })
 
   it('strips trailing slashes', () => {
-    expect(normalizeBaseUrl('https://argocd.example.com/')).toBe(
-      'https://argocd.example.com'
-    )
+    expect(normalizeBaseUrl('https://argocd.example.com/')).toBe('https://argocd.example.com')
   })
 })
 

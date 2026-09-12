@@ -41,11 +41,7 @@ async function createClient(config) {
   return ArgoClient.login(config)
 }
 
-/**
- * The main function for the action.
- *
- * @returns {Promise<void>} Resolves when the action is complete.
- */
+/** The action entrypoint: dispatch `command` to its handler, failing the workflow run on any error. */
 export async function run() {
   try {
     const command = core.getInput('command', { required: true }).trim()
@@ -53,9 +49,7 @@ export async function run() {
 
     const handler = COMMANDS[command]
     if (!handler) {
-      throw new Error(
-        `Unknown command "${command}". Expected one of: ${Object.keys(COMMANDS).join(', ')}.`
-      )
+      throw new Error(`Unknown command "${command}". Expected one of: ${Object.keys(COMMANDS).join(', ')}.`)
     }
 
     // `deploy` may take its application list from the `applications` input.
@@ -69,7 +63,6 @@ export async function run() {
     core.info(`argocd app ${command}${application ? ` ${application}` : ''}`)
     await handler(client, application)
   } catch (error) {
-    // Fail the workflow run if an error occurs
     core.setFailed(error instanceof Error ? error.message : String(error))
   }
 }

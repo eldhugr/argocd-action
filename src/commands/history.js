@@ -4,10 +4,7 @@ import { appLink, code, fmtTime, shortRevision, table, writeSummary } from '../s
 /** At most this many history rows are rendered in the step summary. */
 const SUMMARY_ROWS = 10
 
-/**
- * List an application's deployment history. Mirrors `argocd app history`.
- * Sets the `history` output to the raw JSON array (newest last, as stored).
- */
+/** List deployment history, as `argocd app history`. Sets the `history` output to the raw array (newest last). */
 export async function run(client, app) {
   const application = await client.getApp(app)
   const history = application.status?.history || []

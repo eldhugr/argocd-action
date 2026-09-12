@@ -29525,10 +29525,7 @@ function getIDToken(aud) {
     });
 }
 
-/**
- * Resolve a value from an action input first, then a list of environment
- * variables. Returns '' when nothing is set.
- */
+/** Resolve a value from an action input first, then a list of env vars. Returns '' when nothing is set. */
 function fromInputOrEnv(inputName, envNames = []) {
   const input = getInput(inputName);
   if (input) return input
@@ -29544,16 +29541,13 @@ function parseBool(value, fallback = false) {
 }
 
 /**
- * Parse a positive number from an input, falling back when the value is empty
- * or not a finite positive number. Guards against `Number('10m') === NaN`
- * silently producing a `NaN` deadline that never fires.
+ * Parse a positive number from an input, falling back when it is empty or not finite and positive. Guards against
+ * `Number('10m') === NaN` silently producing a `NaN` deadline that never fires.
  *
- * A non-empty value that does not parse is warned about rather than swallowed:
- * `timeout: '10m'` and `degraded-grace: '90s'` are easy to write and, left
- * silent, look exactly like the default having been chosen deliberately.
+ * A non-empty value that does not parse is warned about rather than swallowed: `timeout: '10m'` is easy to write and,
+ * left silent, looks exactly like the default having been chosen deliberately.
  *
- * `allowZero` admits 0 for inputs where "off"/"immediately" is a real setting
- * (`degraded-grace`) rather than a mistake to be corrected to the default.
+ * `allowZero` admits 0 where "off"/"immediately" is a real setting (`degraded-grace`) rather than a mistake.
  */
 function parseNumber(value, fallback, { allowZero = false, name = '' } = {}) {
   const raw = String(value ?? '').trim();
@@ -29568,10 +29562,7 @@ function parseNumber(value, fallback, { allowZero = false, name = '' } = {}) {
   return fallback
 }
 
-/**
- * Normalize a server host into a base URL. Accepts "argocd.example.com",
- * "https://argocd.example.com", "argocd.example.com:443", etc.
- */
+/** Normalize a server host into a base URL. Accepts "argocd.example.com", "https://argocd.example.com:443", etc. */
 function normalizeBaseUrl(server) {
   if (!server) return ''
   let s = server.trim();
@@ -29582,15 +29573,13 @@ function normalizeBaseUrl(server) {
 }
 
 /**
- * Build the connection config shared by every command. Inputs win over the
- * standard ARGOCD_* environment variables that the argocd CLI also reads.
+ * Build the connection config shared by every command. Inputs win over the standard ARGOCD_* environment variables
+ * that the argocd CLI also reads.
  */
 function resolveConfig() {
   const server = fromInputOrEnv('server', ['ARGOCD_SERVER']);
   if (!server) {
-    throw new Error(
-      'No ArgoCD server configured. Set the `server` input or the ARGOCD_SERVER env var.'
-    )
+    throw new Error('No ArgoCD server configured. Set the `server` input or the ARGOCD_SERVER env var.')
   }
 
   const baseUrl = normalizeBaseUrl(server);
@@ -29625,18 +29614,15 @@ function resolveConfig() {
 }
 
 /**
- * Decide which authentication flow to use. An explicit `auth-method` input wins;
- * otherwise it is inferred from the credentials that are present, preferring a
- * static token, then username/password, then OIDC when GitHub's ID-token
- * endpoint is available to the workflow.
+ * Decide which authentication flow to use. An explicit `auth-method` wins; otherwise it is inferred from the
+ * credentials present, preferring a static token, then username/password, then OIDC when GitHub's ID-token endpoint
+ * is available to the workflow.
  */
 function resolveAuthMethod({ token, username, password }) {
   const explicit = getInput('auth-method').trim().toLowerCase();
   if (explicit) {
     if (!['token', 'password', 'oidc'].includes(explicit)) {
-      throw new Error(
-        `Invalid auth-method "${explicit}". Expected one of: token, password, oidc.`
-      )
+      throw new Error(`Invalid auth-method "${explicit}". Expected one of: token, password, oidc.`)
     }
     if (explicit === 'token' && !token) {
       throw new Error('auth-method is `token` but no `auth-token`/$ARGOCD_AUTH_TOKEN was provided.')
@@ -29657,39 +29643,29 @@ function resolveAuthMethod({ token, username, password }) {
   if (process.env.ACTIONS_ID_TOKEN_REQUEST_URL) return 'oidc'
 
   throw new Error(
-    'No ArgoCD credentials configured. Provide `auth-token` (or $ARGOCD_AUTH_TOKEN), `username`/`password` (or $ARGOCD_USERNAME/$ARGOCD_PASSWORD), or run with `permissions: id-token: write` for OIDC.'
+    'No ArgoCD credentials configured. Provide `auth-token` (or $ARGOCD_AUTH_TOKEN), `username`/`password` (or ' +
+      '$ARGOCD_USERNAME/$ARGOCD_PASSWORD), or run with `permissions: id-token: write` for OIDC.'
   )
 }
 
 /** Resolve after `ms` milliseconds. Shared by the polling loops. */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/**
- * Render a managed/status resource as `Kind/namespace/name` (namespace omitted
- * for cluster-scoped resources). Shared by the diff and restart log output.
- */
+/** Render a resource as `Kind/namespace/name`; namespace omitted for cluster-scoped ones. */
 function resourceId(r) {
   return `${r.kind}/${r.namespace ? `${r.namespace}/` : ''}${r.name}`
 }
 
-/**
- * Split a newline/comma-separated input into a trimmed, non-empty list,
- * dropping `#` comment lines. Used for sync-options and similar list inputs.
- */
+/** Split a newline/comma-separated input into a trimmed, non-empty list, dropping `#` comment lines. */
 function parseList(raw) {
   if (!raw) return []
-  return String(raw)
-    .split(/[\n,]/)
-    .map((s) => s.trim())
-    .filter((s) => s && !s.startsWith('#'))
+  return String(raw).split(/[\n,]/).map((s) => s.trim()).filter((s) => s && !s.startsWith('#'))
 }
 
 /**
- * Parse the `resources` input into ArgoCD SyncOperationResource entries that
- * scope a sync (and the wait that follows it) to specific resources. Each
- * newline/comma item is `[group:]kind:name` (mirrors `argocd app sync
- * --resource`); the group is blank for core resources, given as either
- * `:Service:web` or just `Service:web`.
+ * Parse the `resources` input into ArgoCD SyncOperationResource entries that scope a sync (and the wait after it).
+ * Each item is `[group:]kind:name`, mirroring `argocd app sync --resource`; a core resource's blank group is written
+ * either `:Service:web` or just `Service:web`.
  */
 function parseResources(raw) {
   return parseList(raw).map((item) => {
@@ -29701,19 +29677,18 @@ function parseResources(raw) {
           ? { group: parts[0], kind: parts[1], name: parts[2] }
           : null;
     if (!spec || !spec.kind || !spec.name) {
-      throw new Error(`Invalid resource "${item}" - expected [group:]kind:name (e.g. apps:Deployment:web or :Service:web)`)
+      throw new Error(
+        `Invalid resource "${item}" - expected [group:]kind:name (e.g. apps:Deployment:web or :Service:web)`
+      )
     }
     return spec
   })
 }
 
 /**
- * Does a resource (a `status.resources` entry or a resource-tree node, i.e.
- * anything with group/kind/namespace/name) match one of the `resources` a wait
- * is scoped to? Mirrors ArgoCD's own selective-sync matching
- * (`SyncOperationResource.HasIdentity`): group, kind and name must match
- * exactly (a blank group is the core API group), the namespace only when the
- * scope entry names one.
+ * Does a resource (a `status.resources` entry or a resource-tree node) match one of the `resources` a wait is scoped
+ * to? Mirrors ArgoCD's `SyncOperationResource.HasIdentity`: group, kind and name must match exactly (a blank group is
+ * the core API group), the namespace only when the scope entry names one.
  */
 function matchesResource(resource, resources) {
   if (!resource) return false
@@ -29726,16 +29701,10 @@ function matchesResource(resource, resources) {
   )
 }
 
-/**
- * ArgoCD's health-status ordering, best to worst. Used to aggregate the health
- * of several resources the way the app-level health does: the worst one wins.
- */
+/** ArgoCD's health ordering, best to worst. Aggregating several resources works as the app roll-up does: worst wins. */
 const HEALTH_ORDER = ['Healthy', 'Suspended', 'Progressing', 'Missing', 'Degraded', 'Unknown'];
 
-/**
- * The worst of several health statuses per HEALTH_ORDER; an unrecognised token
- * ranks as `Unknown`. An empty list is `Healthy` - nothing is unhealthy.
- */
+/** The worst of several health statuses; an unrecognised token ranks `Unknown`. Empty is `Healthy` - nothing is ill. */
 function worstHealth(statuses) {
   let worst = -1;
   for (const s of statuses) {
@@ -29746,17 +29715,13 @@ function worstHealth(statuses) {
 }
 
 /**
- * Heuristic: does this parameter name look like it holds a secret? Matches common
- * substrings (password, token, secret, credential, ...) and any name ending in
- * "key" (`tls.key`, `apiKey`, ...). Separators and case are ignored, so `api-key`,
- * `api_key` and `apiKey` all match. Errs toward masking; used to redact values in
- * step summaries and logs.
+ * Heuristic: does this parameter name look like it holds a secret? Matches common substrings (password, token,
+ * secret, ...) and any name ending in "key" (`tls.key`, `apiKey`). Separators and case are ignored. Errs toward
+ * masking; used to redact values in step summaries and logs.
  *
- * The ambiguous token "auth" is judged on the leaf segment only: a Helm parameter
- * path like `auth-web.release.commitSHA` carries the app/chart name (`auth-web`,
- * `oauth-proxy`, ...) in its ancestor segments, and matching "auth" there would
- * mask the commit SHA / ref everywhere in the job. As a leaf it still catches
- * `basicAuth`, `oauth`, etc.
+ * The ambiguous token "auth" is judged on the leaf segment only: a path like `auth-web.release.commitSHA` carries the
+ * app/chart name in its ancestor segments, and matching "auth" there would mask the commit SHA everywhere in the job.
+ * As a leaf it still catches `basicAuth`, `oauth`.
  */
 function isSecretName(name) {
   const n = String(name || '').toLowerCase().replace(/[-_.]/g, '');
@@ -29766,9 +29731,8 @@ function isSecretName(name) {
 }
 
 /**
- * Disable TLS certificate verification process-wide. Used for the `insecure`
- * option; relies on the action running in its own short-lived process. Avoids a
- * dependency on undici just to pass a custom dispatcher to `fetch`.
+ * Disable TLS certificate verification process-wide, for the `insecure` option. Relies on the action running in its
+ * own short-lived process; avoids depending on undici just to pass a custom dispatcher to `fetch`.
  */
 function disableTlsVerification() {
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
@@ -29783,26 +29747,21 @@ const DEFAULT_RETRY_BASE_MS = 500;
 const RETRY_CAP_MS = 5000;
 
 /**
- * Statuses that mean the request never reached the ArgoCD backend, so they are
- * safe to retry for any method: 429 is refused up front by the proxy, and 503 is
- * a proxy with no healthy upstream to hand the request to at all.
+ * Statuses that mean the request never reached the ArgoCD backend, so they are safe to retry for any method: 429 is
+ * refused up front by the proxy, and 503 is a proxy with no healthy upstream to hand the request to at all.
  */
 const ALWAYS_RETRY_STATUS = new Set([429, 503]);
 
 /**
- * Ambiguous statuses: the backend may well have received the request and acted
- * on it, so they are retried only for requests marked idempotent - by method,
- * or explicitly by a caller whose POST has nothing to duplicate. A 504 in particular
- * means the upstream *did* take the request and was merely slow to answer -
- * retrying `POST /sync` on one can trigger a second sync operation. A 500 is
- * the same bet from the other direction: the handler ran and then failed.
+ * Ambiguous statuses: the backend may well have received the request and acted on it, so they are retried only for
+ * requests marked idempotent - by method, or explicitly by a caller whose POST has nothing to duplicate. A 504 means
+ * the upstream *did* take the request and was merely slow to answer; a 500 is the same bet from the other direction,
+ * the handler ran and then failed.
  *
- * 502 belongs here rather than with 503, which reads alike but is not: an
- * ingress returns 502 when it *had* an upstream, forwarded the request and the
- * connection then failed - typically an upstream reset or an early close after
- * the handler already ran. Re-sending `POST /sync` on one is how a deploy that
- * is genuinely under way fails the job with ArgoCD's "another operation is
- * already in progress" on the second attempt. The two authentication POSTs pass
+ * 502 belongs here rather than with 503, which reads alike but is not: an ingress returns 502 when it *had* an
+ * upstream, forwarded the request and the connection then failed - typically a reset or an early close after the
+ * handler already ran. Re-sending `POST /sync` on one is how a deploy that is genuinely under way fails the job with
+ * ArgoCD's "another operation is already in progress" on the second attempt. The two authentication POSTs pass
  * `idempotent: true` explicitly, so they keep retrying on a 502 as before.
  */
 const IDEMPOTENT_RETRY_STATUS = new Set([500, 502, 504]);
@@ -29813,12 +29772,10 @@ function isIdempotent(method) {
 }
 
 /**
- * Error thrown for a non-ok ArgoCD API response. Carries the HTTP `status` so
- * callers can classify a failure without parsing the message string - notably
- * the deploy command, which maps 404 -> the application does not exist and
- * 403 -> ArgoCD's "permission denied". Note that since ArgoCD v2.7 a GET for a
- * non-existent application returns 403 (intentional masking to avoid leaking
- * which apps exist), so a 403 means "missing or no access", not a clean 404.
+ * Error thrown for a non-ok ArgoCD API response. Carries the HTTP `status` so callers can classify a failure without
+ * parsing the message - notably deploy, which maps 404 -> no such application and 403 -> permission denied. Since
+ * ArgoCD v2.7 a GET for a non-existent application returns 403 (deliberate masking, so which apps exist does not
+ * leak), so a 403 means "missing or no access" rather than a clean 404.
  */
 class ArgoApiError extends Error {
   constructor(message, { status, method, path } = {}) {
@@ -29842,9 +29799,8 @@ function backoffDelay(attempt, base) {
 }
 
 /**
- * Honour a `Retry-After` header, capped so it can't stall the job. Accepts both
- * forms HTTP allows: a delta in seconds (`120`) or an HTTP-date
- * (`Wed, 21 Oct 2015 07:28:00 GMT`).
+ * Honour a `Retry-After` header, capped so it can't stall the job. Accepts both forms HTTP allows: a delta in seconds
+ * (`120`) or an HTTP-date (`Wed, 21 Oct 2015 07:28:00 GMT`).
  */
 function retryAfterMs(res) {
   const header = res.headers?.get?.('retry-after');
@@ -29873,9 +29829,8 @@ async function fetchWithTimeout(url, init, timeoutMs) {
 }
 
 /**
- * fetch() wrapper adding a per-request timeout and a bounded, backed-off retry on
- * transient failures: gateway 5xx/429 for any method, plus timeouts and network
- * errors for idempotent methods. Returns the final Response (the caller formats
+ * fetch() with a per-request timeout and a bounded, backed-off retry on transient failures: gateway 5xx/429 per the
+ * sets above, plus timeouts and network errors for idempotent methods. Returns the final Response (the caller formats
  * non-ok bodies into errors); throws only on a transport error it won't retry.
  */
 async function fetchWithRetry(url, init, opts = {}) {
@@ -29884,13 +29839,13 @@ async function fetchWithRetry(url, init, opts = {}) {
     timeoutMs = DEFAULT_TIMEOUT_MS,
     maxRetries = DEFAULT_MAX_RETRIES,
     retryBaseMs = DEFAULT_RETRY_BASE_MS,
-    // Whether re-sending is safe. Defaults to what the method implies, which a
-    // caller can override for a POST that has no side effect to duplicate.
+    // Whether re-sending is safe. Defaults to what the method implies, which a caller can override for a POST that
+    // has no side effect to duplicate.
     idempotent = isIdempotent(method),
     label
   } = opts;
   const what = label || `${method} ${url}`;
-  for (let attempt = 0; ; attempt++) {
+  for (let attempt = 0;; attempt++) {
     let res;
     try {
       res = await fetchWithTimeout(url, init, timeoutMs);
@@ -29917,9 +29872,8 @@ async function fetchWithRetry(url, init, opts = {}) {
 }
 
 /**
- * Thin client over the ArgoCD REST gateway (the same HTTP API the argocd CLI
- * talks to via grpc-web). All calls hit `${baseUrl}/api/v1/...` and authenticate
- * with a Bearer token.
+ * Thin client over the ArgoCD REST gateway (the same HTTP API the argocd CLI talks to via grpc-web). All calls hit
+ * `${baseUrl}/api/v1/...` and authenticate with a Bearer token.
  */
 class ArgoClient {
   constructor({
@@ -29941,9 +29895,8 @@ class ArgoClient {
   }
 
   /**
-   * Exchange a GitHub Actions OIDC ID token for an ArgoCD access token via the
-   * Dex token-exchange endpoint, and return a client using it. Mirrors the
-   * `curl .../api/dex/token` flow from the ArgoCD GitHub Actions docs, done
+   * Exchange a GitHub Actions OIDC ID token for an ArgoCD access token via the Dex token-exchange endpoint, and
+   * return a client using it. Mirrors the `curl .../api/dex/token` flow from the ArgoCD GitHub Actions docs, done
    * natively so no `curl`/`jq`/`argocd` CLI is required.
    */
   static async loginOidc({
@@ -29956,11 +29909,9 @@ class ArgoClient {
   }) {
     if (insecure) disableTlsVerification();
     if (!idToken) throw new Error('OIDC login requires a GitHub ID token.')
-    // Registered here, before the request that carries it as `subject_token`:
-    // GitHub has no way to know a token it minted through getIDToken is a
-    // credential, and a failed exchange throws with the Dex response body in
-    // the message. Masking it only on the success path left it unredacted for
-    // exactly the run that prints an error.
+    // Registered before the request that carries it as `subject_token`: GitHub cannot know a token it minted through
+    // getIDToken is a credential, and a failed exchange throws with the Dex response body in the message. Masking it
+    // only on the success path left it unredacted for exactly the run that prints an error.
     setSecret(idToken);
 
     const params = new URLSearchParams({
@@ -29984,9 +29935,8 @@ class ArgoClient {
         },
         body: params.toString()
       },
-      // Safe to retry despite being a POST: a token exchange creates no
-      // server-side state worth duplicating, unlike POST /sync. It is also the
-      // first request of every run, so it is the one that meets a cold ingress.
+      // Safe to retry despite being a POST: a token exchange creates no server-side state worth duplicating, unlike
+      // POST /sync. It is also the first request of every run, so it is the one that meets a cold ingress.
       { method: 'POST', idempotent: true, label: 'POST /api/dex/token' }
     );
     if (!res.ok) {
@@ -29997,9 +29947,8 @@ class ArgoClient {
     if (!data.access_token) {
       throw new Error('OIDC token exchange succeeded but no access_token was returned.')
     }
-    // Minted here, so GitHub has no way to know it is a credential: register it
-    // before it can reach a log line or an error message. (The subject ID token
-    // is one too, and was registered above, ahead of the request.)
+    // Minted here, so GitHub cannot know it is a credential: register it before it can reach a log line or an error
+    // message. (The subject ID token is one too, and was registered above, ahead of the request.)
     setSecret(data.access_token);
     return new ArgoClient({ baseUrl, token: data.access_token, insecure, appNamespace })
   }
@@ -30014,8 +29963,8 @@ class ArgoClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password })
       },
-      // Retryable for the same reason as the token exchange above: issuing a
-      // second session leaves nothing behind that the first did not.
+      // Retryable for the same reason as the token exchange above: issuing a second session leaves nothing behind
+      // that the first did not.
       { method: 'POST', idempotent: true, label: 'POST /api/v1/session' }
     );
     if (!res.ok) {
@@ -30033,8 +29982,8 @@ class ArgoClient {
 
   async request(method, path, { query = {}, body } = {}) {
     const url = new URL(`${this.baseUrl}/api/v1${path}`);
-    // Inject appNamespace by default unless the caller already supplied it.
-    // Build a local copy so the caller's `query` object is never mutated.
+    // Inject appNamespace by default unless the caller supplied it. Built as a local copy so the caller's `query`
+    // object is never mutated.
     const params = { ...query };
     if (this.appNamespace && !('appNamespace' in params)) {
       params.appNamespace = this.appNamespace;
@@ -30100,10 +30049,9 @@ class ArgoClient {
   }
 
   /**
-   * Fetch the live resource tree of an application: every managed resource plus
-   * its descendants (ReplicaSets, Pods, ...) with per-node health. Mirrors
-   * `argocd app resources`/the UI tree, and is what the deploy/wait pod
-   * fail-fast reads to spot Pods stuck in ImagePullBackOff/CrashLoopBackOff etc.
+   * The live resource tree: every managed resource plus its descendants (ReplicaSets, Pods, ...) with per-node
+   * health. Mirrors `argocd app resources` / the UI tree, and is what the deploy/wait pod fail-fast reads to spot
+   * Pods stuck in ImagePullBackOff, CrashLoopBackOff and friends.
    */
   getResourceTree(name) {
     return this.request('GET', `/applications/${encodeURIComponent(name)}/resource-tree`)
@@ -30129,10 +30077,7 @@ class ArgoClient {
     return this.request('DELETE', `/applications/${encodeURIComponent(name)}/operation`)
   }
 
-  /**
-   * Run a named resource action (e.g. "restart") on a single managed resource.
-   * Mirrors `argocd app actions run`.
-   */
+  /** Run a named resource action (e.g. "restart") on one managed resource. Mirrors `argocd app actions run`. */
   runResourceAction(name, { group = '', version = 'v1', kind, namespace = '', resourceName, action }) {
     const body = { name, group, version, kind, namespace, resourceName, action };
     if (this.appNamespace) body.appNamespace = this.appNamespace;
@@ -30140,11 +30085,7 @@ class ArgoClient {
   }
 }
 
-/**
- * Shared helpers for the per-command GitHub step-summary blocks. Every command
- * renders through {@link writeSummary} so that, when a job runs several action
- * steps, each block is self-contained and visually separated by a rule.
- */
+// Re-exported: it lives in util.js so the pure diff module can use it too.
 
 /** One Markdown table cell: strip pipes/newlines and cap the length. */
 function escapeCell(value) {
@@ -30164,27 +30105,23 @@ const ok = (text) => `✓ ${text}`;
 const fail = (text) => `✗ ${text}`;
 
 /**
- * Application name as a monospace label, linked to its ArgoCD UI page when the
- * client knows the server. A namespace segment is added only when `appNamespace`
- * is set (apps-in-any-namespace); otherwise the classic `/applications/<name>`
- * URL is used, which the UI resolves for apps in the default namespace - rather
- * than guessing a namespace that may produce a dead link.
+ * Application name as a monospace label, linked to its ArgoCD UI page when the client knows the server. A namespace
+ * segment is added only when `appNamespace` is set (apps-in-any-namespace); otherwise the classic
+ * `/applications/<name>` URL is used, which the UI resolves for default-namespace apps - better than guessing a
+ * namespace and producing a dead link.
  */
 function appLink(app, client) {
   const label = code(app);
   const baseUrl = client?.baseUrl || '';
   if (!baseUrl) return label
   const ns = client?.appNamespace;
-  const path = ns
-    ? `${encodeURIComponent(ns)}/${encodeURIComponent(app)}`
-    : encodeURIComponent(app);
+  const path = ns ? `${encodeURIComponent(ns)}/${encodeURIComponent(app)}` : encodeURIComponent(app);
   return `[${label}](${baseUrl}/applications/${path})`
 }
 
 /**
- * Shorten a full image reference to `basename:tag` (or `basename@sha256:1234567`
- * for digests), dropping the registry/namespace prefix. A registry port colon
- * (e.g. `registry:5000/...`) is not mistaken for the tag separator.
+ * Shorten an image reference to `basename:tag` (or `basename@sha256:1234567` for digests), dropping the registry
+ * prefix. A registry port colon (`registry:5000/...`) is not mistaken for the tag separator.
  */
 function shortImage(ref) {
   const s = String(ref || '').trim();
@@ -30206,10 +30143,7 @@ function shortImage(ref) {
   return name.slice(name.lastIndexOf('/') + 1) + suffix
 }
 
-/**
- * The container image(s) reported running, shortened to `basename:tag`. Shows
- * the first image plus a `(+N)` count when several run; '' when none are known.
- */
+/** The running image(s), shortened; the first plus a `(+N)` count when several run, '' when none are known. */
 function imagesCell(images) {
   const list = (images || []).map(shortImage).filter(Boolean);
   if (list.length === 0) return ''
@@ -30218,11 +30152,9 @@ function imagesCell(images) {
 }
 
 /**
- * A Sync/Health cell for a wait that was scoped to specific resources: the
- * scoped status first (what the wait actually tracked), with the application-
- * wide status in parentheses when the two differ - e.g. `Synced (app OutOfSync)`
- * after a restart on an app whose HPA is legitimately out of sync. With no
- * scope (or agreeing statuses) it is just the application status.
+ * A Sync/Health cell for a wait scoped to specific resources: the scoped status first (what the wait actually
+ * tracked), with the application-wide one in parentheses when they differ - `Synced (app OutOfSync)` after a restart
+ * on an app whose HPA is legitimately out of sync. With no scope, or agreeing statuses, just the app status.
  */
 function statusCell(appStatus, scopeStatus) {
   const app = appStatus || 'Unknown';
@@ -30258,22 +30190,19 @@ function table(headers, rows) {
 }
 
 /**
- * Budget for one summary block. GitHub caps the whole step-summary file at
- * 1MiB and rejects the write once it is exceeded - losing the *entire* summary,
- * not just the overflow. `unified-diff` on a large application can get there on
- * its own, so a block is truncated to fit rather than risking the lot.
+ * Budget for one summary block. GitHub caps the whole step-summary file at 1MiB and rejects the write once it is
+ * exceeded, losing the *entire* summary rather than the overflow. `unified-diff` on a large app can get there alone,
+ * so a block is truncated to fit rather than risking the lot.
  */
 const MAX_SUMMARY_BYTES = 800 * 1024;
 
 /**
- * The step-summary block for a single-application command that failed, in the
- * same five columns the success blocks use so a job summary reads the same way
- * whichever direction the step went. One spelling shared by `wait`, `sync` and
- * `rollback`: the failing run is exactly the one whose summary gets read, and
- * three hand-rolled copies of this table is how one of them ends up missing.
+ * The step-summary block for a single-application command that failed, in the same five columns the success blocks
+ * use. One spelling shared by `wait`, `sync` and `rollback`: the failing run is exactly the one whose summary gets
+ * read, and three hand-rolled copies of this table is how one of them ends up missing.
  *
- * @param {string} title   section heading, e.g. "ArgoCD Sync"
- * @param {object} opts    app, client, headline, Result-column label, reason
+ * @param {string} title section heading, e.g. "ArgoCD Sync"
+ * @param {object} opts  app, client, headline, Result-column label, reason
  */
 async function writeFailureSummary(title, { app, client, headline, label = 'Failed', reason }) {
   await writeSummary(title, [
@@ -30287,14 +30216,12 @@ async function writeFailureSummary(title, { app, client, headline, label = 'Fail
 }
 
 /**
- * Append a self-contained summary block to the GitHub step summary, followed by
- * a horizontal rule so several action steps in one job stay visually separated.
- * Best-effort: never throws (the step summary is unavailable when run locally),
- * but a failure is reported at debug level rather than vanishing - a summary
- * that silently never appeared is otherwise indistinguishable from one that was
- * never written.
+ * Append a self-contained summary block to the GitHub step summary, followed by a rule so several action steps in one
+ * job stay visually separated. Best-effort: never throws (the step summary is unavailable when run locally), but a
+ * failure is reported at debug level - a summary that silently never appeared is otherwise indistinguishable from one
+ * that was never written.
  *
- * @param {string} title  section heading, e.g. "ArgoCD Deploy"
+ * @param {string} title   section heading, e.g. "ArgoCD Deploy"
  * @param {string[]} lines body lines (headline, tables, notes)
  */
 async function writeSummary(title, lines) {
@@ -30328,10 +30255,7 @@ function parseParameters(raw) {
     })
 }
 
-/**
- * Pick the source to mutate. Single-source apps use `spec.source`; multi-source
- * apps require a source-name or 1-based source-position.
- */
+/** Pick the source to mutate. Single-source apps use `spec.source`; multi-source need a name or 1-based position. */
 function selectSource(spec, { sourceName, sourcePosition }) {
   if (Array.isArray(spec.sources) && spec.sources.length > 0) {
     if (sourceName) {
@@ -30342,16 +30266,12 @@ function selectSource(spec, { sourceName, sourcePosition }) {
     if (sourcePosition) {
       const pos = Number(sourcePosition);
       if (!Number.isInteger(pos) || pos < 1 || pos > spec.sources.length) {
-        throw new Error(
-          `source-position ${sourcePosition} out of range (1..${spec.sources.length})`
-        )
+        throw new Error(`source-position ${sourcePosition} out of range (1..${spec.sources.length})`)
       }
       return spec.sources[pos - 1]
     }
     if (spec.sources.length === 1) return spec.sources[0]
-    throw new Error(
-      'Application has multiple sources - set `source-name` or `source-position`.'
-    )
+    throw new Error('Application has multiple sources - set `source-name` or `source-position`.')
   }
   if (!spec.source) {
     spec.source = {};
@@ -30382,11 +30302,7 @@ function removeHelmParameters(source, names) {
   return source
 }
 
-/**
- * The delimiter ArgoCD uses to split a kustomize image override into its
- * matchable name: the first of `=`, `:`, `@` present (else `:`). Mirrors
- * `KustomizeImage.delim()`.
- */
+/** The delimiter splitting a kustomize override into its matchable name: first of `=`, `:`, `@`, else `:`. */
 function kustomizeImageDelim(image) {
   for (const d of ['=', ':', '@']) {
     if (image.includes(d)) return d
@@ -30395,9 +30311,8 @@ function kustomizeImageDelim(image) {
 }
 
 /**
- * Whether an existing kustomize image override targets the same image as an
- * incoming one. Mirrors `KustomizeImage.Match`: cut both at the *incoming*
- * override's delimiter and compare the name part.
+ * Does an existing kustomize override target the same image as an incoming one? Mirrors `KustomizeImage.Match`: cut
+ * both at the *incoming* override's delimiter and compare the name part.
  */
 function kustomizeImageMatch(existing, incoming) {
   const delim = kustomizeImageDelim(incoming);
@@ -30409,9 +30324,8 @@ function kustomizeImageMatch(existing, incoming) {
 }
 
 /**
- * Upsert kustomize image overrides into a source, replacing an existing override
- * for the same image by match (else appending). Mirrors ArgoCD's
- * `ApplicationSourceKustomize.MergeImage`. No-op when none are given.
+ * Upsert kustomize image overrides, replacing an existing override for the same image by match (else appending).
+ * Mirrors `ApplicationSourceKustomize.MergeImage`. No-op when none are given.
  */
 function applyKustomizeImages(source, images) {
   if (!images || images.length === 0) return source
@@ -30426,10 +30340,7 @@ function applyKustomizeImages(source, images) {
   return source
 }
 
-/**
- * Normalize the `parameters` input, which may be a newline-separated string, an
- * array of `name=value` strings, or an array of `{ name, value }` objects.
- */
+/** Normalize `parameters`: a newline-separated string, an array of `name=value`, or an array of `{name, value}`. */
 function toParams(parameters) {
   if (!parameters) return []
   if (Array.isArray(parameters)) {
@@ -30439,10 +30350,9 @@ function toParams(parameters) {
 }
 
 /**
- * Is every requested change present in `source`? Used to detect a lost update:
- * ArgoCD's `PUT /spec` takes no resourceVersion, so it cannot reject a stale
- * write, and two runs against the same application will silently overwrite one
- * another. Reading our own write back is the only detection available.
+ * Is every requested change present in `source`? Detects a lost update: ArgoCD's `PUT /spec` takes no resourceVersion,
+ * so it cannot reject a stale write and two runs against one application silently overwrite each other. Reading our
+ * own write back is the only detection available.
  */
 function changesApplied(source, { params = [], unset = [], images = [] }) {
   const helm = source?.helm?.parameters || [];
@@ -30458,50 +30368,55 @@ function changesApplied(source, { params = [], unset = [], images = [] }) {
 const MAX_SPEC_ATTEMPTS = 3;
 
 /**
- * Base delay before re-reading a spec that did not stick, doubled per attempt.
- *
- * Not a courtesy pause: ArgoCD serves `Get` from an informer cache, so a read
- * issued immediately after our own `PUT` can legitimately still show the
- * pre-write spec. With no delay all three attempts land inside a few hundred
- * milliseconds, all three see the same lagging snapshot, and the deploy fails
- * blaming a concurrent writer that does not exist. Backing off lets the cache
- * catch up, which is what separates a lagging read from a real conflict.
+ * Base delay before re-reading a spec that did not stick, doubled per attempt. Not a courtesy pause: ArgoCD serves
+ * `Get` from an informer cache, so a read issued immediately after our own `PUT` can legitimately still show the
+ * pre-write spec. With no delay all three attempts land inside a few hundred milliseconds, see the same lagging
+ * snapshot, and fail the deploy blaming a concurrent writer that does not exist. Backing off lets the cache catch up,
+ * which is what separates a lagging read from a real conflict.
  */
 const SPEC_RETRY_BASE_MS = 500;
 
 /**
- * Apply Helm parameters to an application's source and persist the spec.
- * Reusable op shared by the `set` and `deploy` commands. Returns the parsed
- * inputs ({ params, unset, images }) so callers don't have to re-parse them.
+ * Apply Helm parameters and Kustomize images to an application's source and persist the spec. Reusable op shared by
+ * `set` and `deploy`. Returns the parsed inputs ({ params, unset, images }) so callers need not re-parse them.
  *
- * The read-modify-write is verified and retried. `PUT /spec` has no optimistic
- * concurrency, so a second run landing between our GET and our PUT takes the
- * spec with it and our parameters are gone - the deploy then syncs the *other*
- * run's version and reports success. Reading the spec back catches that, and
- * re-applying converges: each attempt rebases on whatever is now current.
+ * The read-modify-write is verified and retried. `PUT /spec` has no optimistic concurrency, so a second run landing
+ * between our GET and our PUT takes the spec with it and our parameters are gone - the deploy then syncs the *other*
+ * run's version and reports success. Reading the spec back catches that, and re-applying converges: each attempt
+ * rebases on whatever is now current.
  */
-async function setParameters(client, app, { parameters, unsetParameters, kustomizeImages, sourceName, sourcePosition, log = info, retryBaseMs = SPEC_RETRY_BASE_MS } = {}) {
+async function setParameters(
+  client,
+  app,
+  {
+    parameters,
+    unsetParameters,
+    kustomizeImages,
+    sourceName,
+    sourcePosition,
+    log = info,
+    retryBaseMs = SPEC_RETRY_BASE_MS
+  } = {}
+) {
   const params = toParams(parameters);
   const unset = parseList(unsetParameters);
   const images = parseList(kustomizeImages);
   if (params.length === 0 && unset.length === 0 && images.length === 0) {
     throw new Error(
-      'command "set" requires at least one parameter to set (`parameters`), unset (`unset-parameters`), or a kustomize image (`kustomize-images`).'
+      'command "set" requires at least one parameter to set (`parameters`), unset (`unset-parameters`), ' +
+        'or a kustomize image (`kustomize-images`).'
     )
   }
 
-  // Arm GitHub's redaction before anything can transmit or print these values.
-  // The PUT below sends them, and a rejected spec comes back as an ArgoApiError
-  // carrying ArgoCD's own message - which routinely echoes the rendered helm
-  // invocation - into core.error, the step summary and the `results` output.
-  // Registering them alongside the log lines at the end of this function arms
-  // it only once the write has already succeeded, i.e. never on the path that
-  // actually prints a value.
+  // Arm GitHub's redaction before anything can transmit or print these values. The PUT below sends them, and a
+  // rejected spec comes back as an ArgoApiError carrying ArgoCD's own message - which routinely echoes the rendered
+  // helm invocation - into core.error, the step summary and the `results` output. Registering them alongside the log
+  // lines at the end of this function would arm it only once the write succeeded, never on the path that prints.
   for (const { name, value } of params) {
     if (value && isSecretName(name)) setSecret(value);
   }
 
-  for (let attempt = 1; ; attempt++) {
+  for (let attempt = 1;; attempt++) {
     const application = await client.getApp(app);
     const spec = application.spec;
     const source = selectSource(spec, { sourceName, sourcePosition });
@@ -30522,9 +30437,8 @@ async function setParameters(client, app, { parameters, unsetParameters, kustomi
           'another run is most likely updating the same application concurrently.'
       )
     }
-    // "did not read back", not "was overwritten": at this point the two are
-    // indistinguishable from here, and the backoff below exists precisely
-    // because the innocent one (a lagging read) is real - see SPEC_RETRY_BASE_MS.
+    // "did not read back", not "was overwritten": from here the two are indistinguishable, and the backoff below
+    // exists precisely because the innocent one, a lagging read, is real - see SPEC_RETRY_BASE_MS.
     const delay = retryBaseMs * 2 ** (attempt - 1);
     warning(
       `Spec update for ${app} did not read back; retrying in ${delay}ms (${attempt}/${MAX_SPEC_ATTEMPTS}).`
@@ -30554,10 +30468,7 @@ function changeHeadline({ set = 0, unset = 0, images = 0 }, link) {
   if (set) parts.push(`set ${noun(set, 'parameter')}`);
   if (unset) parts.push(`unset ${noun(unset, 'parameter')}`);
   if (images) parts.push(`set ${noun(images, 'image')}`);
-  const phrase =
-    parts.length <= 1
-      ? parts.join('')
-      : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+  const phrase = parts.length <= 1 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
   return `**${phrase.charAt(0).toUpperCase()}${phrase.slice(1)} on ${link}.**`
 }
 
@@ -30574,7 +30485,10 @@ async function run$9(client, app) {
     ...params.map((p) => [code(p.name), code(isSecretName(p.name) ? MASK : p.value)]),
     ...unset.map((name) => [code(name), 'removed'])
   ];
-  const lines = [changeHeadline({ set: params.length, unset: unset.length, images: images.length }, appLink(app, client)), ''];
+  const lines = [
+    changeHeadline({ set: params.length, unset: unset.length, images: images.length }, appLink(app, client)),
+    ''
+  ];
   if (paramRows.length > 0) lines.push(table(['Parameter', 'Value'], paramRows));
   if (images.length > 0) {
     if (paramRows.length > 0) lines.push('');
@@ -30584,11 +30498,9 @@ async function run$9(client, app) {
 }
 
 /**
- * Structural JSON diff used to reproduce `argocd app diff`'s diff / no-diff
- * decision. We compare the server-computed `normalizedLiveState` (live, with
- * ignoreDifferences and normalizers already applied) against the
- * `predictedLiveState` (target). This mirrors what the CLI renders, without
- * reimplementing ArgoCD's normalization engine - that work happens server-side.
+ * Structural JSON diff reproducing `argocd app diff`'s diff / no-diff decision. We compare the server-computed
+ * `normalizedLiveState` (live, with ignoreDifferences and normalizers already applied) against `predictedLiveState`
+ * (target) - what the CLI renders, without reimplementing ArgoCD's normalization engine, which runs server-side.
  */
 
 
@@ -30597,14 +30509,12 @@ function isObject(v) {
 }
 
 /**
- * Walk two JSON values and collect the paths that differ. Returns an array of
- * { path, type, owner } where type is 'added' | 'removed' | 'changed'.
+ * Walk two JSON values and collect the paths that differ, as { path, type, owner } where type is
+ * 'added' | 'removed' | 'changed'.
  *
- * `owner` is the `name` of the nearest enclosing named object, carried down so
- * the renderer can judge a value by what it belongs to rather than by its own
- * key. Kubernetes puts secrets in `{name, value}` pairs - an EnvVar's path ends
- * in the useless `.value` while the telling half, `API_TOKEN`, sits in a
- * sibling field the path cannot see (see renderResourceDiff).
+ * `owner` is the `name` of the nearest enclosing named object, carried down so the renderer can judge a value by what
+ * it belongs to rather than by its own key. Kubernetes puts secrets in `{name, value}` pairs: an EnvVar's path ends in
+ * the useless `.value` while the telling half, `API_TOKEN`, sits in a sibling the path cannot see.
  */
 function deepDiff(live, target, path = '', acc = [], owner = '') {
   if (live === target) return acc
@@ -30621,8 +30531,7 @@ function deepDiff(live, target, path = '', acc = [], owner = '') {
   }
 
   if (isObject(live) && isObject(target)) {
-    // A named object renames the scope for everything beneath it; anything else
-    // inherits the name it sits under.
+    // A named object renames the scope for everything beneath it; anything else inherits the name it sits under.
     const named = typeof live.name === 'string' ? live.name : typeof target.name === 'string' ? target.name : owner;
     const keys = new Set([...Object.keys(live), ...Object.keys(target)]);
     for (const key of keys) {
@@ -30652,13 +30561,8 @@ function parseState(state) {
 }
 
 /**
- * Compare a single managed-resource entry from the managed-resources response.
- * Returns { changed, kind, name, namespace, status, paths }.
- *
- *   status: 'added'    -> exists in target only (will be created)
- *           'pruned'   -> exists live only (will be deleted)
- *           'modified' -> exists in both but differs
- *           'same'     -> no difference
+ * Compare one managed-resource entry. Returns { changed, kind, name, namespace, status, paths }, where status is
+ * 'added' (target only, will be created), 'pruned' (live only, will be deleted), 'modified' or 'same'.
  */
 function diffResource(item) {
   const live = parseState(item.normalizedLiveState ?? item.liveState);
@@ -30682,28 +30586,18 @@ function diffResource(item) {
   }
 
   const paths = deepDiff(live, target);
-  return {
-    ...meta,
-    changed: paths.length > 0,
-    status: paths.length > 0 ? 'modified' : 'same',
-    paths
-  }
+  return { ...meta, changed: paths.length > 0, status: paths.length > 0 ? 'modified' : 'same', paths }
 }
 
-/**
- * Diff every item in a managed-resources response.
- * Returns { hasDiff, resources: [diffResource(...)] }.
- */
+/** Diff every item in a managed-resources response. Returns { hasDiff, resources: [diffResource(...)] }. */
 function diffManagedResources(items = []) {
   const resources = items.map(diffResource);
   return { hasDiff: resources.some((r) => r.changed), resources }
 }
 
 /**
- * Extract container-image changes from diffed resources: changed fields whose
- * path ends in `.image` (the container image on a Deployment/StatefulSet/...).
- * Returns deduped `{ before, after }` string pairs - useful for showing a concise
- * `old → new` transition. Non-string or missing values are skipped.
+ * Container-image changes among diffed resources: changed fields whose path ends in `.image`. Returns deduped
+ * `{ before, after }` pairs for a concise `old → new` transition. Non-string or missing values are skipped.
  */
 function imageChanges(resources = []) {
   const seen = new Set();
@@ -30730,8 +30624,7 @@ function imageChanges(resources = []) {
 const DEFAULT_MAX_FIELDS = 50;
 /** Cap a single rendered value so one long field can't dominate the block. */
 const VALUE_CAP = 160;
-/** Placeholder for a masked value. Mirrors MASK in summary.js, which cannot be
- * imported here without pulling @actions/core into this otherwise pure module. */
+/** Masked-value placeholder. Mirrors MASK in summary.js, unimportable here without pulling in @actions/core. */
 const SECRET_MASK = '***';
 
 /** Render a JSON value as a single-line string for a diff line. */
@@ -30754,12 +30647,10 @@ function oneLine(value, cap = VALUE_CAP) {
 }
 
 /**
- * Path segments whose children name a *reference* to a secret rather than a
- * secret: `secretRef.name` is which Secret a workload mounts, `secretKeyRef.key`
- * which key of it. Masking those hides the most review-relevant part of a change
- * - that a workload was repointed from `db-creds-v1` to `db-creds-v2` - while
- * protecting nothing, since the value itself lives in the Secret and never
- * appears in this diff.
+ * Path segments whose children name a *reference* to a secret rather than a secret: `secretRef.name` is which Secret
+ * a workload mounts, `secretKeyRef.key` which key of it. Masking those hides the most review-relevant part of a change
+ * - that a workload moved from `db-creds-v1` to `db-creds-v2` - while protecting nothing, since the value itself lives
+ * in the Secret and never appears in this diff.
  */
 const REFERENCE_PARENTS = new Set([
   'secret',
@@ -30780,21 +30671,15 @@ function pathSegments(path) {
 }
 
 /**
- * Should this field's value be masked? True for every field of a `Secret`, and
- * for any field whose own path looks like a credential.
+ * Should this field's value be masked? True for every field of a `Secret`, and for any field whose own path looks like
+ * a credential. Kind alone is not enough: the same credential passed to a Deployment as
+ * `env: [{name: API_TOKEN, value: ...}]` is an ordinary field of an ordinary resource, and with `unified-diff` would
+ * otherwise be printed verbatim into the job log and step summary.
  *
- * Resource kind alone is not enough: a `Secret`'s values are masked, but the
- * same credential passed to a Deployment as `env: [{name: API_TOKEN, value:
- * ...}]` is an ordinary field of an ordinary resource, and with `unified-diff`
- * it would otherwise be printed verbatim into the job log and step summary.
- *
- * `owner` (the sibling `name`, carried down by deepDiff) is what catches that,
- * and it is consulted for the `value` half of a `{name, value}` pair and nowhere
- * else - the one case it was introduced for. Applied to every field it judges a
- * resource by its own name instead: `isSecretName` matches "auth" in a leaf, so
- * a Deployment called `oauth-proxy` had its every field masked, image tag and
- * commit SHA included, while the summary's Details cell went on printing the
- * real images from `imageChanges`.
+ * `owner` (the sibling `name`, carried down by deepDiff) is what catches that, and is consulted for the `value` half
+ * of a `{name, value}` pair and nowhere else - the one case it was introduced for. Applied to every field it judges a
+ * resource by its own name instead: isSecretName matches "auth" in a leaf, so a Deployment called `oauth-proxy` had
+ * every field masked, image tag and commit SHA included, while the summary went on printing the real images.
  */
 function isSecretField({ path = '', owner = '' } = {}) {
   const { leaf, parent } = pathSegments(path);
@@ -30804,18 +30689,15 @@ function isSecretField({ path = '', owner = '' } = {}) {
 }
 
 /**
- * Mask credential values *inside* a composite value before it is rendered.
+ * Mask credential values *inside* a composite value before it is rendered. isSecretField judges a field by its own
+ * identity, which works only once the diff has descended to the leaf. A newly *added* EnvVar never gets that far:
+ * deepDiff emits the whole `{name, value}` object as one `added` entry (there is no sibling to read a name from,
+ * because the sibling is inside the value), and a whole `env: [...]` key can arrive the same way. Both used to render
+ * verbatim - so masking held for a credential whose value changed and failed for one that was introduced, the more
+ * common direction.
  *
- * isSecretField judges a field by its own identity, which works only once the
- * diff has descended to the leaf. A newly *added* EnvVar does not get that far:
- * deepDiff emits the whole `{name, value}` object as one `added` entry (there is
- * no sibling field to read a name from, because the sibling is inside the value),
- * and a whole `env: [...]` key can arrive the same way. Both used to render
- * verbatim - so the masking held for a credential whose value changed and failed
- * for one that was introduced, which is the more common direction.
- *
- * Redacting in place rather than masking the entire composite keeps the half
- * that matters for review, which variable was added, and drops only its value.
+ * Redacting in place rather than masking the whole composite keeps the half that matters for review, which variable
+ * was added, and drops only its value.
  */
 function redactValues(value, parentKey = '') {
   if (REFERENCE_PARENTS.has(parentKey)) return value
@@ -30832,18 +30714,16 @@ function redactValues(value, parentKey = '') {
 }
 
 /**
- * Format one field value for a diff line. The values of `Secret` resources are
- * masked so they never reach the step summary, a PR comment, or the job log.
- * Shared by the unified summary renderer and the `diff` command's job log.
+ * Format one field value for a diff line. `Secret` values are masked so they never reach the step summary, a PR
+ * comment, or the job log. Shared by the unified renderer and the `diff` command's job log.
  */
 function renderFieldValue(value, { secret = false } = {}) {
   return secret ? SECRET_MASK : oneLine(formatValue(redactValues(value)))
 }
 
 /**
- * Render one resource's changes as unified-diff lines (`-` old / `+` new),
- * headed by a `@@ Kind/namespace/name @@` hunk line. `Secret` values are masked
- * so they never leak into the summary or a PR comment. Returns an array of lines.
+ * Render one resource's changes as unified-diff lines (`-` old / `+` new), headed by a `@@ Kind/namespace/name @@`
+ * hunk line. `Secret` values are masked. Returns an array of lines.
  */
 function renderResourceDiff(r, { maxFields = DEFAULT_MAX_FIELDS } = {}) {
   const id = resourceId(r);
@@ -30871,15 +30751,11 @@ function renderResourceDiff(r, { maxFields = DEFAULT_MAX_FIELDS } = {}) {
 }
 
 /**
- * Render the changed resources of a computeDiff() result as a single unified
- * diff string (no code fence). Suitable for a ```diff block in the step summary
- * or a PR comment. Unchanged resources are skipped; '' when nothing changed.
+ * Render the changed resources of a computeDiff() result as one unified diff string (no code fence), for a ```diff
+ * block in the step summary or a PR comment. Unchanged resources are skipped; '' when nothing changed.
  */
 function renderUnifiedDiff(resources = [], { maxFields = DEFAULT_MAX_FIELDS } = {}) {
-  return resources
-    .filter((r) => r.changed)
-    .map((r) => renderResourceDiff(r, { maxFields }).join('\n'))
-    .join('\n')
+  return resources.filter((r) => r.changed).map((r) => renderResourceDiff(r, { maxFields }).join('\n')).join('\n')
 }
 
 const REFRESH_ANNOTATION = 'argocd.argoproj.io/refresh';
@@ -30888,12 +30764,11 @@ const REFRESH_ANNOTATION = 'argocd.argoproj.io/refresh';
 const REFRESH_TIMEOUT_MS = 60000;
 
 /**
- * Trigger a refresh and wait until the controller has cleared the refresh
- * annotation, so managed-resources reflects the freshly reconciled state.
+ * Trigger a refresh and wait until the controller has cleared the refresh annotation, so managed-resources reflects
+ * the freshly reconciled state.
  *
- * @returns {Promise<boolean>} whether the refresh actually completed. A `false`
- *   means the diff that follows is computed against *stale* state, which the
- *   caller must not read as authoritative - see computeDiff.
+ * @returns {Promise<boolean>} whether the refresh actually completed. `false` means the diff that follows is computed
+ *   against *stale* state, which the caller must not read as authoritative - see computeDiff.
  */
 async function refreshAndWait(client, app, refresh, { timeoutMs = REFRESH_TIMEOUT_MS, intervalMs = 2000 } = {}) {
   await client.getApp(app, { refresh });
@@ -30908,15 +30783,12 @@ async function refreshAndWait(client, app, refresh, { timeoutMs = REFRESH_TIMEOU
 }
 
 /**
- * Refresh (optionally) and compute the live-vs-target diff for an application.
- * Reusable op shared by the `diff` and `deploy` commands.
+ * Refresh (optionally) and compute the live-vs-target diff. Reusable op shared by the `diff` and `deploy` commands.
  *
- * `refreshed` reports whether the target state the diff is based on is current.
- * It is `false` only when a requested refresh did not finish in time, and it
- * matters most when the diff comes back *empty*: "no diff" computed against
- * stale state is indistinguishable from "nothing to do", and in `deploy` that
- * is the difference between syncing the new image and silently not deploying
- * at all. Callers that branch on `hasDiff` must check it.
+ * `refreshed` reports whether the target state the diff is based on is current. It is `false` only when a requested
+ * refresh did not finish in time, and matters most when the diff comes back *empty*: "no diff" against stale state is
+ * indistinguishable from "nothing to do", which in `deploy` is the difference between syncing the new image and
+ * silently not deploying at all. Callers that branch on `hasDiff` must check it.
  *
  * @returns {Promise<{hasDiff: boolean, resources: object[], refreshed: boolean}>}
  */
@@ -30937,9 +30809,8 @@ async function computeDiff(client, app, { refresh = 'normal', refreshTimeoutMs, 
 }
 
 /**
- * Emit a human-readable summary of a computeDiff() result to the job log. By
- * default each changed field is listed as `type: path`; with `unified: true`
- * the old/new values are shown as `-`/`+` lines (Secret values masked).
+ * Emit a computeDiff() result to the job log. Each changed field is listed as `type: path`; with `unified: true` the
+ * old/new values are shown as `-`/`+` lines, Secret values masked.
  */
 function logDiff(app, { hasDiff, resources }, { log = info, unified = false } = {}) {
   const changed = resources.filter((r) => r.changed);
@@ -31021,13 +30892,10 @@ async function reportDiff(client, app, result, { unified = false } = {}) {
 }
 
 /**
- * Aggregate the sync/health of the `status.resources` entries a wait is scoped
- * to, the way the app-level status does for the whole app: sync is `Synced`
- * only when every entry is, health is the worst entry health. An entry without
- * a `status` (ArgoCD assigns none to hooks and compare-ignored resources) or
- * without a `health` (ConfigMaps, Secrets, ...) has nothing to be out of sync
- * or unhealthy, and is left out of that aggregate - an empty aggregate is
- * `Synced`/`Healthy`.
+ * Aggregate the sync/health of the `status.resources` entries a wait is scoped to, the way the app-level status does
+ * for the whole app: `Synced` only when every entry is, health is the worst entry health. An entry with no `status`
+ * (hooks, compare-ignored resources) or no `health` (ConfigMaps, Secrets) has nothing to be out of sync or unhealthy
+ * and is left out - an empty aggregate is `Synced`/`Healthy`.
  */
 function aggregateScope(selected) {
   const syncStatuses = selected.map((r) => r.status).filter(Boolean);
@@ -31041,14 +30909,11 @@ function aggregateScope(selected) {
 }
 
 /**
- * Is `op` (the app's current `status.operationState`) the very operation the
- * caller saw *before* it acted, i.e. history rather than the result of what we
- * are waiting for? A restart is a resource action, not an operation, so after
- * it ArgoCD keeps reporting the previous sync's outcome - a failed one must not
- * abort the post-restart wait. Compared by identity (start and finish
- * timestamps, both server-side), never by the runner's clock, so clock skew
- * cannot confuse it. A `prior` that had not finished yet is never history: its
- * outcome, whenever it lands, is news for this wait.
+ * Is `op` the very operation the caller saw *before* it acted, i.e. history rather than the result of what we are
+ * waiting for? A restart is a resource action, not an operation, so afterwards ArgoCD keeps reporting the previous
+ * sync's outcome - a failed one must not abort the post-restart wait. Compared by identity (start and finish
+ * timestamps, both server-side), never by the runner's clock, so clock skew cannot confuse it. A `prior` that had not
+ * finished yet is never history: its outcome, whenever it lands, is news for this wait.
  */
 function isPriorOperation(op, prior) {
   if (!op || !prior || !prior.finishedAt) return false
@@ -31056,9 +30921,8 @@ function isPriorOperation(op, prior) {
 }
 
 /**
- * Is this a `Degraded` resource whose kind the caller has excluded? The single
- * spelling of that question: the fail-fast decision (degradedBeyondIgnored) and
- * the message that explains it (describeProblems) must not be able to disagree
+ * Is this a `Degraded` resource whose kind the caller excluded? The single spelling of that question: the fail-fast
+ * decision (degradedBeyondIgnored) and the message explaining it (describeProblems) must not be able to disagree
  * about which resources the ignore list covers.
  */
 function isIgnoredDegraded(resource, ignoreKinds) {
@@ -31066,17 +30930,14 @@ function isIgnoredDegraded(resource, ignoreKinds) {
 }
 
 /**
- * Is the `Degraded` roll-up attributable to a resource the caller has *not*
- * excluded by kind? A `HorizontalPodAutoscaler` that cannot read metrics for
- * pods nothing has scraped yet drags the whole app to `Degraded` on every
- * rollout, and says nothing about whether the rollout worked.
+ * Is the `Degraded` roll-up attributable to a resource the caller did *not* exclude by kind? An HPA that cannot read
+ * metrics for pods nothing has scraped yet drags the whole app to `Degraded` on every rollout while saying nothing
+ * about whether the rollout worked.
  *
- * The fallback is a property of the data, not of the list: when no entry is
- * Degraded - `status.resources` empty, absent, or a roll-up ArgoCD derived some
- * other way - there is nothing to attribute the health to, so the roll-up alone
- * decides, exactly as it did before the list existed. Only when we *can* see
- * which resources are Degraded do we require one of them to be of a kind that
- * counts.
+ * The fallback is a property of the data, not the list: when no entry is Degraded - `status.resources` empty, absent,
+ * or a roll-up ArgoCD derived some other way - there is nothing to attribute the health to, so the roll-up alone
+ * decides, as it did before the list existed. Only when we *can* see which resources are Degraded do we require one
+ * of them to be of a kind that counts.
  */
 function degradedBeyondIgnored(resources, ignoreKinds) {
   const degraded = resources.filter((r) => r.health?.status === 'Degraded');
@@ -31086,17 +30947,14 @@ function degradedBeyondIgnored(resources, ignoreKinds) {
 /**
  * Evaluate whether the application currently satisfies the wait conditions.
  *
- * `priorOperation` is the operation state observed before the caller acted;
- * that operation's outcome is ignored as history (see isPriorOperation).
- * Without it, any finished Failed/Error operation is treated as terminal.
+ * `priorOperation` is the operation state observed before the caller acted; that operation's outcome is ignored as
+ * history (see isPriorOperation). Without it, any finished Failed/Error operation is terminal.
  *
- * With `resources` set the wait is *scoped*: the sync/health conditions are
- * judged on those `status.resources` entries only (like `argocd app wait
- * --resource`), not on the app-level roll-up - so after a selective sync or a
- * workload restart, an unrelated resource that is legitimately OutOfSync or
- * unhealthy does not hold the wait up. A scoped resource that is not (or no
- * longer) part of the app has nothing to wait on. The operation check stays
- * app-level either way, since operations are.
+ * With `resources` set the wait is *scoped*: sync/health are judged on those `status.resources` entries only (like
+ * `argocd app wait --resource`) rather than the app-level roll-up, so after a selective sync or a workload restart an
+ * unrelated resource that is legitimately OutOfSync does not hold the wait up. A scoped resource that is not (or no
+ * longer) part of the app has nothing to wait on. The operation check stays app-level either way, since operations
+ * are.
  */
 function evaluate(app, { forSync, forHealth, forOperation, resources = [], ignoreDegradedKinds = [], priorOperation }) {
   const status = app.status || {};
@@ -31105,40 +30963,35 @@ function evaluate(app, { forSync, forHealth, forOperation, resources = [], ignor
   const opPhase = status.operationState?.phase;
   const operationStale = isPriorOperation(status.operationState, priorOperation);
   // `app.operation` is set while an operation is queued but not yet started.
-  const operationPending =
-    Boolean(app.operation) || opPhase === 'Running' || opPhase === 'Terminating';
+  const operationPending = Boolean(app.operation) || opPhase === 'Running' || opPhase === 'Terminating';
 
   const reasons = [];
   if (forOperation && operationPending) {
-    // `opPhase` reflects the *last finished* operation while `app.operation`
-    // holds a newly queued one, so only report a live phase; a queued op is
-    // "pending" rather than the stale (e.g. "Succeeded") phase.
+    // `opPhase` reflects the *last finished* operation while `app.operation` holds a newly queued one, so only report
+    // a live phase; a queued op is "pending" rather than the stale (e.g. "Succeeded") phase.
     const phase = opPhase === 'Running' || opPhase === 'Terminating' ? opPhase : 'pending';
     reasons.push(`operation ${phase}`);
   }
 
   const scoped = resources.length > 0;
   const selected = scoped ? (status.resources || []).filter((r) => matchesResource(r, resources)) : [];
-  // The health the fail-fasts are judged on: the scoped aggregate when scoped,
-  // the app-level roll-up otherwise.
+  // The health the fail-fasts are judged on: the scoped aggregate when scoped, the app-level roll-up otherwise.
   const scope = scoped ? { ...aggregateScope(selected), resources: selected.map(resourceId) } : undefined;
   const effectiveHealth = scope ? scope.healthStatus : healthStatus;
 
   if (scoped) {
-    // A scope that matches nothing satisfies every condition vacuously -
-    // aggregateScope([]) is Synced/Healthy and no per-resource reason is added -
-    // so the wait would report the desired state reached having observed
-    // nothing at all. That is how a typo in `resources` turns a selective sync
-    // that touched nothing into a green job. Keep waiting instead: the
-    // controller fills `status.resources`, so a freshly created resource may
-    // take a poll or two to appear and this clears itself when the scope is
-    // right, and times out naming the entries when it is not.
+    // A scope matching nothing satisfies every condition vacuously - aggregateScope([]) is Synced/Healthy and no
+    // per-resource reason is added - so the wait would report the desired state reached having observed nothing at
+    // all. That is how a typo in `resources` turns a selective sync that touched nothing into a green job. Keep
+    // waiting instead: the controller fills `status.resources`, so a freshly created resource may take a poll or two
+    // to appear and this clears itself when the scope is right, and times out naming the entries when it is not.
     if (selected.length === 0) {
-      reasons.push(`none of the selected resource(s) are part of the application: ${resources.map(resourceId).join(', ')}`);
+      reasons.push(
+        `none of the selected resource(s) are part of the application: ${resources.map(resourceId).join(', ')}`
+      );
     }
-    // Per-resource reasons, so a timeout names the resource that held it up.
-    // As in aggregateScope, an entry with no sync status / no health has
-    // nothing to wait on for that condition.
+    // Per-resource reasons, so a timeout names the resource that held it up. As in aggregateScope, an entry with no
+    // sync status / no health has nothing to wait on for that condition.
     for (const r of selected) {
       const rs = r.status;
       if (forSync && rs && rs !== 'Synced') reasons.push(`${resourceId(r)} sync=${rs}`);
@@ -31150,21 +31003,17 @@ function evaluate(app, { forSync, forHealth, forOperation, resources = [], ignor
     if (forHealth && healthStatus !== 'Healthy') reasons.push(`health=${healthStatus}`);
   }
 
-  // Fail fast: a finished-but-failed operation will never satisfy the wait -
-  // unless it is the one that had already finished before the caller acted,
-  // which says nothing about this wait (a restart leaves it in place).
+  // Fail fast: a finished-but-failed operation will never satisfy the wait - unless it is the one that had already
+  // finished before the caller acted, which says nothing about this wait (a restart leaves it in place).
   const operationFailed =
     forOperation && (opPhase === 'Failed' || opPhase === 'Error') && !app.operation && !operationStale;
 
-  // Fail fast: `Degraded` means Kubernetes/ArgoCD has given up on the rollout
-  // (e.g. a Deployment past its progressDeadlineSeconds, or a failing resource
-  // health check) - it will not recover within this deploy, so don't burn the
-  // rest of the timeout. Guarded on no in-flight operation, since a queued or
-  // running sync may still flip the app back to Progressing. Scoped: only a
-  // Degraded resource *in scope* counts.
-  // `ignoreDegradedKinds` narrows it further (see degradedBeyondIgnored). With
-  // no list that predicate is true whenever the roll-up is, so short-circuiting
-  // it keeps the default path from scanning `status.resources` at all.
+  // Fail fast: `Degraded` means Kubernetes/ArgoCD has given up on the rollout (a Deployment past its
+  // progressDeadlineSeconds, a failing health check) - it will not recover within this deploy, so don't burn the rest
+  // of the timeout. Guarded on no in-flight operation, since a queued or running sync may still flip the app back to
+  // Progressing. Scoped: only a Degraded resource *in scope* counts. `ignoreDegradedKinds` narrows it further (see
+  // degradedBeyondIgnored); with no list that predicate is true whenever the roll-up is, so short-circuiting it keeps
+  // the default path from scanning `status.resources` at all.
   const healthDegraded =
     forHealth &&
     effectiveHealth === 'Degraded' &&
@@ -31189,11 +31038,9 @@ function evaluate(app, { forSync, forHealth, forOperation, resources = [], ignor
 }
 
 /**
- * Container "waiting"/pod reasons that mean a Pod will not start on its own,
- * mapped to how aggressively the wait aborts. `image`/`config` faults never
- * self-heal without a new push or a manifest fix, so they trip after a couple
- * of polls; `crash` (CrashLoopBackOff) is debounced longer, since a slowly
- * initialising container can flap through it before it settles.
+ * Pod/container reasons meaning a Pod will not start on its own, mapped to how aggressively the wait aborts.
+ * `image`/`config` faults never self-heal without a new push or a manifest fix, so they trip after a couple of polls;
+ * `crash` is debounced longer, since a slowly initialising container can flap through it before it settles.
  */
 const POD_FAIL_REASONS = {
   ImagePullBackOff: 'image',
@@ -31210,48 +31057,36 @@ const POD_FAIL_REASONS = {
 const POD_FAIL_THRESHOLD = { image: 2, config: 2, crash: 3 };
 
 /**
- * How long (ms) the app must stay *continuously* `Degraded` before the wait
- * aborts. A duration rather than a poll count: the debounce has to outlast a
- * real transient, and how many polls that takes depends on `intervalMs`.
+ * How long (ms) the app must stay *continuously* `Degraded` before the wait aborts. A duration rather than a poll
+ * count: the debounce has to outlast a real transient, and how many polls that takes depends on `intervalMs`.
  *
- * The window rides out a stale/lagging snapshot (right after a sync/restart the
- * API can briefly echo the *previous* deploy's Degraded state before the new
- * operation registers) and, more importantly, the health blips a healthy
- * rollout produces on its own: an HPA reports `ScalingActive=False`
- * ("did not receive metrics for targeted pods") for as long as metrics-server
- * has not scraped the freshly rolled pods, which drags the whole application to
- * `Degraded` for 15-45s while the Deployment itself is perfectly fine.
+ * The window rides out a lagging snapshot (right after a sync/restart the API can briefly echo the *previous*
+ * deploy's Degraded state) and, more importantly, the blips a healthy rollout produces on its own: an HPA reports
+ * `ScalingActive=False` ("did not receive metrics for targeted pods") until metrics-server has scraped the freshly
+ * rolled pods, dragging the whole application to `Degraded` for 15-45s while the Deployment is perfectly fine.
  *
- * A rollout Kubernetes has genuinely given up on stays Degraded indefinitely,
- * so the grace only delays that abort - still an order of magnitude below the
- * default 600s timeout.
+ * A rollout Kubernetes has genuinely given up on stays Degraded indefinitely, so the grace only delays that abort,
+ * still an order of magnitude below the default 600s timeout.
  *
- * 90s is twice the worst observed blip, which is the whole derivation: long
- * enough that a transient cannot reach it, short enough to stay a fail-*fast*.
- * Note it has to fit inside `timeoutSeconds` to have any effect at all - with a
- * `timeout` below the grace the deadline always wins and the abort never fires,
- * which is a degradation to the old wait-it-out behaviour, not a failure.
+ * 90s is twice the worst observed blip, which is the whole derivation: long enough that a transient cannot reach it,
+ * short enough to stay a fail-*fast*. It has to fit inside `timeoutSeconds` to have any effect - with a `timeout`
+ * below the grace the deadline always wins and the abort never fires, a degradation to wait-it-out, not a failure.
  */
 const DEGRADED_GRACE_MS = 90000;
 
 /**
- * How often (ms) the pod fail-fast fetches the (potentially large) resource
- * tree, throttled well below the poll interval so a long but healthy rollout
- * does not pull the whole tree on every poll. The first fetch is delayed by
- * this much as well, so a quick clean rollout that reaches Healthy first never
- * fetches the tree at all. A stuck rollout is still caught far inside the
- * timeout: image/config faults abort ~2 intervals after this delay.
+ * How often (ms) the pod fail-fast fetches the potentially large resource tree, throttled well below the poll
+ * interval so a long but healthy rollout does not pull it every poll. The first fetch is delayed by this much too, so
+ * a quick clean rollout that reaches Healthy first never fetches the tree at all. A stuck rollout is still caught far
+ * inside the timeout: image/config faults abort ~2 intervals after this delay.
  */
 const POD_CHECK_INTERVAL_MS = 15000;
 
 /**
- * Inspect one resource-tree node and, when it is a Pod stuck in an
- * unrecoverable state, return `{reason, cls}`. The reason keyword is matched
- * against every `info` value and the health message - ArgoCD surfaces
- * "ImagePullBackOff" et al. in one or the other depending on version, so we do
- * not depend on a single field name. A `Degraded` Pod with no recognised reason
- * falls back to the debounced `crash` class, but only when it is actually
- * restarting (see below) rather than terminal-but-replaced.
+ * Inspect one resource-tree node and, when it is a Pod stuck in an unrecoverable state, return `{reason, cls}`. The
+ * keyword is matched against every `info` value and the health message - ArgoCD surfaces "ImagePullBackOff" et al. in
+ * one or the other depending on version, so we do not depend on a single field name. A `Degraded` Pod with no
+ * recognised reason falls back to the debounced `crash` class, but only when actually restarting (see below).
  */
 function podFailureReason(node) {
   if (node?.kind !== 'Pod') return null
@@ -31261,14 +31096,11 @@ function podFailureReason(node) {
   for (const [reason, cls] of Object.entries(POD_FAIL_REASONS)) {
     if (haystacks.some((h) => h.includes(reason))) return { reason, cls }
   }
-  // No named reason, but ArgoCD still calls the Pod Degraded (e.g. a container
-  // terminated with a non-zero exit, or OOMKilled). Only treat it as a failure
-  // when the container is genuinely restarting - a positive "Restart Count".
-  // That excludes terminal-but-replaced pods (Evicted, preempted, node-lost)
-  // that the controller simply recreates: those linger in the tree as Degraded
-  // with zero restarts and would otherwise be a phantom, never-clearing abort.
-  // A genuinely stuck rollout with no restarts is still caught by the app-level
-  // `Degraded` health check, just not as early.
+  // No named reason, but ArgoCD still calls the Pod Degraded (a non-zero exit, OOMKilled). Only a failure when the
+  // container is genuinely restarting - a positive "Restart Count". That excludes terminal-but-replaced pods
+  // (Evicted, preempted, node-lost) the controller simply recreates: those linger in the tree as Degraded with zero
+  // restarts and would otherwise be a phantom, never-clearing abort. A stuck rollout with no restarts is still caught
+  // by the app-level `Degraded` check, just not as early.
   if (node.health?.status === 'Degraded') {
     const restarts = Number(info.find((i) => i?.name === 'Restart Count')?.value);
     if (restarts > 0) {
@@ -31280,10 +31112,9 @@ function podFailureReason(node) {
 }
 
 /**
- * Is a resource-tree node, or any of its ancestors (a Pod's ReplicaSet, the
- * ReplicaSet's Deployment, ...), one of the `resources` a wait is scoped to?
- * Walks `parentRefs` through the tree's uid index; a ref whose node is not in
- * the tree is still matched on its own identity, it just ends the walk there.
+ * Is a node, or any ancestor (a Pod's ReplicaSet, its Deployment, ...), one of the `resources` a wait is scoped to?
+ * Walks `parentRefs` through the tree's uid index; a ref whose node is absent is still matched on its own identity,
+ * it just ends the walk there.
  */
 function ownedByScope(node, byUid, resources) {
   const seen = new Set();
@@ -31303,10 +31134,9 @@ function ownedByScope(node, byUid, resources) {
 }
 
 /**
- * Collect every Pod node in the resource tree that is in an unrecoverable
- * state. With `resources` set (a scoped wait), only Pods owned - directly or
- * through a ReplicaSet/Job/... - by one of those resources are considered, so a
- * crash-looping Pod of an unrelated workload cannot abort the wait.
+ * Every Pod node in the tree that is in an unrecoverable state. With `resources` set (a scoped wait), only Pods owned
+ * - directly or through a ReplicaSet/Job - by one of them count, so a crash-looping Pod of an unrelated workload
+ * cannot abort the wait.
  */
 function findPodFailures(tree, resources = []) {
   const nodes = tree?.nodes || [];
@@ -31322,19 +31152,15 @@ function findPodFailures(tree, resources = []) {
 }
 
 /**
- * Collect human-readable problem descriptions from an application's status -
- * the operation message, app conditions, and any non-Healthy resources (only
- * the scoped ones, for a scoped wait) - so a failure/timeout can report *why*
- * rather than just the state. The operation message is left out when it is not
- * a problem: a successful operation's ("successfully synced ..."), or that of
- * the operation that had already finished before the caller acted.
+ * Human-readable problems from an application's status - the operation message, app conditions, and any non-Healthy
+ * resources (only the scoped ones, for a scoped wait) - so a failure or timeout reports *why* rather than just the
+ * state. The operation message is left out when it is not a problem: a successful operation's, or that of the
+ * operation that had already finished before the caller acted.
  *
- * `ignoreDegradedKinds` drops the resources the caller has declared are not a
- * rollout failure. Passed only by the `Degraded` fail-fast, so its message
- * names what actually justified the abort rather than the very noise the list
- * exists to silence - and so that noise cannot crowd the real cause out of the
- * five-problem cap. A *timeout* still reports them: there, an ignored resource
- * that never went Healthy genuinely is what the wait was stuck on.
+ * `ignoreDegradedKinds` drops resources the caller declared are not a rollout failure. Passed only by the `Degraded`
+ * fail-fast, so its message names what justified the abort rather than the very noise the list exists to silence, and
+ * so that noise cannot crowd the real cause out of the five-problem cap. A *timeout* still reports them: there, an
+ * ignored resource that never went Healthy genuinely is what the wait was stuck on.
  */
 function describeProblems(application, { resources = [], ignoreDegradedKinds = [], priorOperation } = {}) {
   const problems = [];
@@ -31358,31 +31184,26 @@ function describeProblems(application, { resources = [], ignoreDegradedKinds = [
 }
 
 /**
- * Poll an application until it satisfies the wait conditions. Resolves with the
- * final status; throws on a failed operation or timeout. Reusable op shared by
- * the `wait`, `sync`, `rollback` and `deploy` commands.
+ * Poll an application until it satisfies the wait conditions. Resolves with the final status; throws on a failed
+ * operation or timeout. Reusable op shared by the `wait`, `sync`, `rollback` and `deploy` commands.
  *
- * `resources` (a list of `{group, kind, name, namespace?}`) scopes the wait to
- * those resources: sync/health are judged on their `status.resources` entries
- * and the pod fail-fast on their Pods only, while the operation check stays
- * app-level. Used after a selective sync or a workload restart, where the rest
- * of the app was deliberately left alone. The returned `syncStatus`/
- * `healthStatus` are always the application's own; a scoped wait adds `scope`
- * with the aggregate over the selected resources.
+ * `resources` (a list of `{group, kind, name, namespace?}`) scopes the wait: sync/health are judged on their
+ * `status.resources` entries and the pod fail-fast on their Pods only, while the operation check stays app-level.
+ * Used after a selective sync or a workload restart, where the rest of the app was deliberately left alone. The
+ * returned `syncStatus`/`healthStatus` are always the application's own; a scoped wait adds `scope` with the
+ * aggregate over the selected resources.
  *
- * `ignoreDegradedKinds` is a list of resource kinds whose `Degraded` health
- * does not count as a failed rollout, so the app-level roll-up going Degraded
- * because of one of them (a metrics-starved `HorizontalPodAutoscaler`, say)
- * does not abort the wait. They still hold a health wait up until the timeout -
- * this only disables the *fail-fast* for them.
+ * `ignoreDegradedKinds` lists kinds whose `Degraded` health does not count as a failed rollout, so the roll-up going
+ * Degraded because of one of them (a metrics-starved HPA) does not abort the wait. They still hold a health wait up
+ * until the timeout - this only disables the *fail-fast* for them.
  *
- * `priorOperation` is the `status.operationState` the caller observed before
- * it triggered anything. A Failed/Error operation aborts the wait only if it is
- * *not* that one: what had already finished before we acted is history, not the
- * outcome of this sync/restart. Callers that trigger nothing (`wait`) pass none,
- * and any finished failed operation is then terminal.
+ * `priorOperation` is the `status.operationState` the caller observed before triggering anything. A Failed/Error
+ * operation aborts the wait only if it is *not* that one: what finished before we acted is history, not the outcome
+ * of this sync/restart. Callers that trigger nothing (`wait`) pass none, and any finished failed operation is then
+ * terminal.
  *
- * @returns {Promise<{syncStatus: string, healthStatus: string, revision: string, images: string[], opPhase: string, scope?: {syncStatus: string, healthStatus: string, resources: string[]}}>}
+ * @returns {Promise<{syncStatus: string, healthStatus: string, revision: string, images: string[], opPhase: string,
+ *   scope?: {syncStatus: string, healthStatus: string, resources: string[]}}>}
  */
 async function waitForApp(client, app, {
   timeoutSeconds = 600,
@@ -31404,27 +31225,33 @@ async function waitForApp(client, app, {
   if (resources.length > 0) {
     log(`Waiting on ${resources.length} selected resource(s) only: ${resources.map(resourceId).join(', ')}`);
   }
-  // Scoped resources reported once as not being part of the app (a typo, or
-  // already pruned), so a vacuous "nothing to wait on" is visible in the log.
+  // Scoped resources reported once as not part of the app (a typo, or already pruned), so a vacuous "nothing to wait
+  // on" is visible in the log.
   const missingReported = new Set();
   let lastSummary = '';
   let firstPoll = true;
-  // Pod name -> {reason, cls, count} of consecutive polls a fault has persisted,
-  // for the debounce in the pod fail-fast below.
+  // Pod name -> {reason, cls, count} of consecutive polls a fault has persisted, for the debounce below.
   let podSeen = new Map();
-  // When the current unbroken `Degraded` streak started, for the grace below.
-  // Reset to null whenever the app is seen in any other state.
+  // When the current unbroken `Degraded` streak started, for the grace below. Null whenever the app is seen in any
+  // other state.
   let degradedSince = null;
   const graceSeconds = Math.round(degradedGraceMs / 1000);
-  // Timestamp of the last resource-tree fetch, to throttle it below the poll
-  // interval. Seeded to now so the first fetch waits one podCheckIntervalMs.
+  // Last resource-tree fetch, to throttle it below the poll interval. Seeded to now so the first fetch waits one
+  // podCheckIntervalMs.
   let lastPodCheck = Date.now();
 
   for (;;) {
     const application = await client.getApp(app, firstPoll && refresh && refresh !== 'false' ? { refresh } : {});
     firstPoll = false;
 
-    const ev = evaluate(application, { forSync, forHealth, forOperation, resources, ignoreDegradedKinds, priorOperation });
+    const ev = evaluate(application, {
+      forSync,
+      forHealth,
+      forOperation,
+      resources,
+      ignoreDegradedKinds,
+      priorOperation
+    });
     const problems = (extra) => describeProblems(application, { resources, priorOperation, ...extra });
     const status = {
       syncStatus: ev.syncStatus,
@@ -31445,19 +31272,15 @@ async function waitForApp(client, app, {
         if (missingReported.has(id)) continue
         if (!(application.status?.resources || []).some((res) => matchesResource(res, [r]))) {
           missingReported.add(id);
-          // A warning, not info: a scoped entry that is not there is either a
-          // typo or a resource that has gone, and both are worth an annotation
-          // rather than a line buried in the job log.
+          // A warning, not info: a scoped entry that is not there is either a typo or a resource that has gone, and
+          // both are worth an annotation rather than a line buried in the job log.
           warning(`${id} is not part of ${app} (missing, or already pruned) - nothing to wait on for it.`);
         }
       }
     }
 
-    const scopeSummary = ev.scope
-      ? ` | selected: sync=${ev.scope.syncStatus} health=${ev.scope.healthStatus}`
-      : '';
-    // A stale phase is labelled so a `Failed` from before this deploy is not
-    // read as the result of it.
+    const scopeSummary = ev.scope ? ` | selected: sync=${ev.scope.syncStatus} health=${ev.scope.healthStatus}` : '';
+    // A stale phase is labelled so a `Failed` from before this deploy is not read as the result of it.
     const opSummary = ev.opPhase ? ` operation=${ev.opPhase}${ev.operationStale ? ' (prior, ignored)' : ''}` : '';
     const summary = `sync=${ev.syncStatus} health=${ev.healthStatus}${opSummary}${scopeSummary}`;
     if (summary !== lastSummary) {
@@ -31474,28 +31297,23 @@ async function waitForApp(client, app, {
       return status
     }
 
-    // A finished-but-failed operation is a reliable terminal signal, so abort
-    // at once.
+    // A finished-but-failed operation is a reliable terminal signal, so abort at once.
     if (ev.operationFailed) {
-      // No ignoreDegradedKinds here: the list declares which kinds are not a
-      // *rollout* failure, and says nothing about why ArgoCD failed an
-      // operation. Filtering by it strips the resource that explains the
-      // failure and leaves the bare phase.
+      // No ignoreDegradedKinds here: the list declares which kinds are not a *rollout* failure and says nothing about
+      // why ArgoCD failed an operation. Filtering by it strips the resource that explains the failure.
       const detail = problems().join('; ') || ev.operationMessage || ev.opPhase;
       throw new Error(`Operation failed for ${app}: ${detail}`)
     }
 
-    // A `Degraded` rollout is aborted too, but only once it has held for
-    // `degradedGraceMs` - the health can be a stale post-sync snapshot, or a
-    // blip a *healthy* rollout produces on its own (see DEGRADED_GRACE_MS).
-    // ev.healthDegraded already resets to false while an operation is pending,
-    // so a fresh sync restarts the clock.
+    // A `Degraded` rollout is aborted too, but only once it has held for `degradedGraceMs` - the health can be a
+    // stale post-sync snapshot, or a blip a *healthy* rollout produces on its own (see DEGRADED_GRACE_MS).
+    // ev.healthDegraded already resets to false while an operation is pending, so a fresh sync restarts the clock.
     const degradedFor = degradedSince === null ? 0 : Date.now() - degradedSince;
     if (!failOnRolloutFailure || !ev.healthDegraded) {
       degradedSince = null;
     } else if (degradedSince === null) {
-      // First poll of a streak has no elapsed time yet, so it can never abort -
-      // which is what makes the grace a genuine "twice seen" debounce even at 0.
+      // The first poll of a streak has no elapsed time yet, so it can never abort - which is what makes the grace a
+      // genuine "twice seen" debounce even at 0.
       degradedSince = Date.now();
       log(`Degraded; allowing ${graceSeconds}s for it to recover before failing the rollout.`);
     } else if (degradedFor >= degradedGraceMs) {
@@ -31503,22 +31321,16 @@ async function waitForApp(client, app, {
       throw new Error(`Rollout Degraded for ${app} (${Math.round(degradedFor / 1000)}s without recovering): ${detail}`)
     }
 
-    // Fail fast on a Pod that cannot start (bad image, missing config, crash
-    // loop). For a Deployment such a Pod keeps the app "Progressing" right up to
-    // progressDeadlineSeconds, so watching the resource tree catches it far
-    // sooner. Like the `Degraded` check above this only applies when we are
-    // actually waiting for health - a sync-only wait does not care about pod
-    // readiness. Gated further to keep the (potentially large) tree fetch cheap:
-    // only once the sync operation has settled (pods churn during it), never
-    // while the app is already Healthy (nothing to find), and at most every
-    // podCheckIntervalMs rather than every poll. Best-effort: a tree-fetch error
-    // just skips the check this poll. The per-pod counter debounces blips. For a
-    // scoped wait "Healthy" means the selected resources are, and only their
-    // Pods are inspected.
-    // `Date.now() < deadline`: out of budget, the timeout below fires on this
-    // same iteration, so a tree fetch here could only delay reporting it - by up
-    // to the client's own timeout and retries, since this call is not covered by
-    // the wait's deadline.
+    // Fail fast on a Pod that cannot start (bad image, missing config, crash loop). For a Deployment such a Pod
+    // keeps the app "Progressing" right up to progressDeadlineSeconds, so watching the resource tree catches it far
+    // sooner. Like the `Degraded` check above, this only applies when we are actually waiting for health. Gated
+    // further to keep the tree fetch cheap: only once the sync operation has settled (pods churn during it), never
+    // while the app is already Healthy, and at most every podCheckIntervalMs. Best-effort: a tree-fetch error just
+    // skips the check this poll, and the per-pod counter debounces blips. For a scoped wait "Healthy" means the
+    // selected resources are, and only their Pods are inspected.
+    //
+    // `Date.now() < deadline`: out of budget, the timeout below fires on this same iteration, so a tree fetch could
+    // only delay reporting it - by up to the client's own timeout and retries, as it is not covered by the deadline.
     if (
       failOnRolloutFailure &&
       forHealth &&
@@ -31532,7 +31344,9 @@ async function waitForApp(client, app, {
       try {
         tree = await client.getResourceTree(app);
       } catch (err) {
-        log(`Skipping pod fail-fast this poll (resource tree unavailable: ${err instanceof Error ? err.message : err}).`);
+        log(
+          `Skipping pod fail-fast this poll (resource tree unavailable: ${err instanceof Error ? err.message : err}).`
+        );
       }
       if (tree) {
         const next = new Map();
@@ -31545,8 +31359,8 @@ async function waitForApp(client, app, {
         const tripped = [...next.entries()].find(([, v]) => v.count >= (POD_FAIL_THRESHOLD[v.cls] || 3));
         if (tripped) {
           const [podName, v] = tripped;
-          // As with the operation abort above, the ignore list does not apply:
-          // a Pod that cannot start is not the noise that list exists to quiet.
+          // As with the operation abort above, the ignore list does not apply: a Pod that cannot start is not the
+          // noise that list exists to quiet.
           const detail = problems().join('; ');
           throw new Error(`Pod ${podName} for ${app} is not starting: ${v.reason}${detail ? ` - ${detail}` : ''}.`)
         }
@@ -31559,27 +31373,22 @@ async function waitForApp(client, app, {
       throw new Error(`Timed out after ${timeoutSeconds}s waiting for ${app} (${ev.reasons.join(', ')})${extra}.`)
     }
 
-    // Never sleep past the deadline: a full `intervalMs` on top of a poll that
-    // landed just short of it pushes the reported timeout that much beyond the
-    // `timeout` the caller asked for, for no extra observation. The loop still
-    // gets one last poll right at the deadline, which is what makes the final
-    // check a real check rather than a formality.
+    // Never sleep past the deadline: a full `intervalMs` on top of a poll that landed just short of it pushes the
+    // reported timeout that much beyond what the caller asked for, for no extra observation. The loop still gets one
+    // last poll right at the deadline, which is what makes the final check a real check rather than a formality.
     //
-    // What remains uncovered is a single in-flight request: `timeout` bounds the
-    // polling, not the HTTP call in progress when it expires, so the overshoot
-    // is one getApp - its own timeout and retries - rather than one of those per
-    // call per poll plus a whole interval.
+    // What remains uncovered is a single in-flight request: `timeout` bounds the polling, not the HTTP call in
+    // progress when it expires, so the overshoot is one getApp - its own timeout and retries - rather than one of
+    // those per call per poll plus a whole interval.
     await sleep(Math.min(intervalMs, deadline - Date.now()));
   }
 }
 
 /**
- * A Kubernetes Kind is UpperCamelCase with no separators. `ignore-degraded-kinds`
- * is matched exactly and case-sensitively against `status.resources[].kind`, so
- * anything else silently never matches - and the symptom is the deploy failing
- * 90s later on the very resource the user meant to exclude. Warn rather than
- * throw (this list may name a CRD we cannot know), mirroring the treatment of
- * the other free-form input in warnUnknownSyncOptions.
+ * A Kubernetes Kind is UpperCamelCase with no separators. `ignore-degraded-kinds` is matched exactly and
+ * case-sensitively against `status.resources[].kind`, so anything else silently never matches - and the symptom is
+ * the deploy failing 90s later on the very resource the user meant to exclude. Warn rather than throw (the list may
+ * name a CRD we cannot know), as warnUnknownSyncOptions does for the other free-form input.
  *
  * @returns {string[]} `kinds` unchanged, so it can wrap the parse in place.
  */
@@ -31596,43 +31405,35 @@ function warnMalformedKinds(kinds) {
 }
 
 /**
- * The `timeout` input, read in one place so every command spells it the same
- * way - including the `name`, without which a malformed value warns "Ignoring
- * input value" and leaves you guessing which of the two seconds-valued inputs
- * it meant. Callers read it once and pass the result to
- * readRolloutFailureOptions rather than letting it be parsed twice.
+ * The `timeout` input, read in one place so every command spells it the same way - including the `name`, without
+ * which a malformed value warns "Ignoring input value" and leaves you guessing which of the two seconds-valued inputs
+ * it meant. Callers read it once and pass the result to readRolloutFailureOptions rather than have it parsed twice.
  */
 function readTimeoutSeconds() {
   return parseNumber(getInput('timeout'), 600, { name: 'timeout' })
 }
 
 /**
- * The rollout fail-fast inputs - the switch and the two knobs that tune it -
- * read in one place so `wait`, `sync`, `deploy` and `rollback` cannot drift
- * apart on them. `timeoutSeconds` is the caller's already-parsed `timeout`.
+ * The rollout fail-fast inputs - the switch and the two knobs that tune it - read in one place so `wait`, `sync`,
+ * `deploy` and `rollback` cannot drift apart on them. `timeoutSeconds` is the caller's already-parsed `timeout`.
  */
 function readRolloutFailureOptions({ timeoutSeconds } = {}) {
   const failOnRolloutFailure = parseBool(getInput('fail-on-rollout-failure'), true);
-  // allowZero: 0 is a real choice here - it restores the old "abort on the
-  // second consecutive Degraded poll" behaviour - not a typo to correct.
+  // allowZero: 0 is a real choice - it restores "abort on the second consecutive Degraded poll" - not a typo.
   const degradedGraceMs =
     parseNumber(getInput('degraded-grace'), DEGRADED_GRACE_MS / 1000, {
       allowZero: true,
       name: 'degraded-grace'
     }) * 1000;
-  // A grace the deadline can never let expire makes `fail-on-rollout-failure`
-  // dead config: the wait ends in a plain timeout and the abort never fires.
-  // Not an error (the wait still fails, just later and less precisely), but
-  // silent until you wonder why the fail-fast you enabled never did anything.
-  // Strictly greater: the Degraded abort is evaluated before the deadline
-  // check, so at an equal grace and timeout it still fires on the poll where
-  // both come due. Checked here rather than in waitForApp because it is a
-  // property of the inputs, read once, not of each application - a parallel
-  // deploy of eight would otherwise warn eight times about one setting.
-  // Taken from the caller, which has already read it for its own `timeoutSeconds`.
-  // Re-reading it here would run parseNumber over the same input a second time,
-  // and a malformed `timeout` warns once per parse - so `timeout: 10m` used to
-  // produce two identical warnings per run for one mistake.
+  // A grace the deadline can never let expire makes `fail-on-rollout-failure` dead config: the wait ends in a plain
+  // timeout and the abort never fires. Not an error (the wait still fails, just later and less precisely), but silent
+  // until you wonder why the fail-fast you enabled never did anything. Strictly greater: the Degraded abort is
+  // evaluated before the deadline check, so at an equal grace and timeout it still fires on the poll where both come
+  // due. Checked here rather than in waitForApp because it is a property of the inputs, read once, not of each
+  // application - a parallel deploy of eight would otherwise warn eight times about one setting.
+  //
+  // The timeout comes from the caller, which has already read it. Re-reading would run parseNumber over the same
+  // input twice, and a malformed `timeout` warns once per parse - two identical warnings per run for one mistake.
   const timeout = timeoutSeconds ?? readTimeoutSeconds();
   if (failOnRolloutFailure && parseBool(getInput('wait-for-health'), true) && degradedGraceMs > 0 &&
       degradedGraceMs > timeout * 1000) {
@@ -31651,15 +31452,13 @@ function readRolloutFailureOptions({ timeoutSeconds } = {}) {
 
 async function run$7(client, app) {
   const timeoutSeconds = readTimeoutSeconds();
-  // The most recent poll, so the outputs can report the last observed state even
-  // when the wait ends in a failure. Recorded here and written once in the
-  // `finally` below rather than set from every poll: a 600s wait polls ~200
-  // times, and GITHUB_OUTPUT is append-only, so writing there per poll appended
-  // ~600 entries for three values GitHub only ever reads the last of.
+  // The most recent poll, so the outputs can report the last observed state even when the wait fails. Written once in
+  // the `finally` below rather than from every poll: a 600s wait polls ~200 times and GITHUB_OUTPUT is append-only,
+  // so writing per poll appended ~600 entries for three values GitHub only ever reads the last of.
   let last;
   try {
-    // `resources` scopes a standalone wait the same way it scopes a sync, so a
-    // `wait` step after a selective sync (or a restart) tracks just those.
+    // `resources` scopes a standalone wait as it scopes a sync, so a `wait` step after a selective sync (or a
+    // restart) tracks just those.
     const status = await waitForApp(client, app, {
       timeoutSeconds,
       forSync: parseBool(getInput('wait-for-sync'), true),
@@ -31704,15 +31503,17 @@ async function run$7(client, app) {
 }
 
 /**
- * Run the "restart" resource action on every managed resource whose kind is in
- * `kinds` (e.g. Deployment, StatefulSet, DaemonSet). Mirrors
- * `argocd app actions run <app> restart --kind`.
+ * Run the "restart" resource action on every managed resource whose kind is in `kinds` (Deployment, StatefulSet,
+ * DaemonSet). Mirrors `argocd app actions run <app> restart --kind`.
  *
- * @returns {Promise<Array<{group: string, version: string, kind: string, namespace: string, name: string}>>}
- *   the resources restarted (empty when none matched), so the caller can scope
- *   its wait to exactly those workloads.
+ * @returns {Promise<Array<{group: string, version: string, kind: string, namespace: string, name: string}>>} the
+ *   resources restarted (empty when none matched), so the caller can scope its wait to exactly those workloads.
  */
-async function restartResources(client, app, { kinds = ['Deployment'], action = 'restart', log = info } = {}) {
+async function restartResources(
+  client,
+  app,
+  { kinds = ['Deployment'], action = 'restart', log = info } = {}
+) {
   const application = await client.getApp(app);
   const resources = (application.status?.resources || []).filter((r) => kinds.includes(r.kind));
 
@@ -31738,10 +31539,9 @@ async function restartResources(client, app, { kinds = ['Deployment'], action = 
 }
 
 /**
- * Build an ArgoCD ApplicationSyncRequest body from the high-level options.
- * Mirrors the `argocd app sync` flags: --prune, --force, --replace,
- * --server-side, --apply-out-of-sync-only, --sync-option, --strategy,
- * --dry-run, --revision.
+ * Build an ArgoCD ApplicationSyncRequest body from the high-level options. Mirrors the `argocd app sync` flags:
+ * --prune, --force, --replace, --server-side, --apply-out-of-sync-only, --sync-option, --strategy, --dry-run,
+ * --revision.
  */
 function buildSyncBody({
   prune = false,
@@ -31761,9 +31561,8 @@ function buildSyncBody({
   if (revision) body.revision = revision;
   if (resources.length > 0) body.resources = resources;
 
-  // Boolean conveniences map onto the same string sync options the CLI sends.
-  // They are appended *after* the raw `syncOptions` so that, on a duplicate key,
-  // the explicit flag wins (consolidateSyncOptions keeps the last value per key).
+  // Boolean conveniences map onto the same string sync options the CLI sends, appended *after* the raw
+  // `syncOptions` so the explicit flag wins a duplicate key (consolidateSyncOptions keeps the last value per key).
   const options = [...syncOptions];
   if (replace) options.push('Replace=true');
   if (serverSide) options.push('ServerSideApply=true');
@@ -31772,8 +31571,8 @@ function buildSyncBody({
   warnUnknownSyncOptions(consolidated);
   if (consolidated.length > 0) body.syncOptions = { items: consolidated };
 
-  // `force` and an explicit strategy both require a strategy block. ArgoCD
-  // defaults to "apply"; "hook" runs the sync via resource hooks instead.
+  // `force` and an explicit strategy both require a strategy block. ArgoCD defaults to "apply"; "hook" runs the
+  // sync via resource hooks instead.
   if (force || strategy) {
     const kind = strategy === 'hook' ? 'hook' : 'apply';
     body.strategy = { [kind]: force ? { force: true } : {} };
@@ -31782,12 +31581,10 @@ function buildSyncBody({
 }
 
 /**
- * Consolidate a `Name=value` sync-option list so the same option can't be sent
- * twice (e.g. `server-side: true` *and* `sync-options: ServerSideApply=true`).
- * Duplicate keys collapse to a single entry keeping the **last** value, so the
- * boolean flags - appended last by buildSyncBody - win over the same option
- * given as a raw string. Exact duplicates are dropped silently; a genuine value
- * conflict for one key is surfaced as a warning. Insertion order is preserved.
+ * Consolidate a `Name=value` list so the same option can't be sent twice (`server-side: true` *and*
+ * `sync-options: ServerSideApply=true`). Duplicate keys collapse to one entry keeping the **last** value, so the
+ * boolean flags - appended last by buildSyncBody - win over the same option given as a raw string. Exact duplicates
+ * are dropped silently; a genuine value conflict is warned about. Insertion order is preserved.
  */
 function consolidateSyncOptions(options) {
   const byKey = new Map();
@@ -31804,10 +31601,8 @@ function consolidateSyncOptions(options) {
 }
 
 /**
- * ArgoCD's recognised sync-option keys (the `Name` in a `Name=value` entry).
- * Used only to warn on a likely typo in the free-form `sync-options` input - the
- * keys the `replace`/`server-side`/`apply-out-of-sync-only` flags emit are
- * included so flag-derived options never trip the check.
+ * ArgoCD's recognised sync-option keys (the `Name` in `Name=value`). Used only to warn on a likely typo in the
+ * free-form `sync-options` input; the keys the boolean flags emit are included so they never trip the check.
  */
 const KNOWN_SYNC_OPTIONS = new Set([
   'Validate',
@@ -31822,10 +31617,9 @@ const KNOWN_SYNC_OPTIONS = new Set([
 ]);
 
 /**
- * Warn (don't fail) on sync-option keys ArgoCD doesn't recognise - this recovers
- * some type-safety for the free-form `sync-options` escape hatch by catching
- * typos like `ServerSideAply=true`. It only warns, since ArgoCD may add options
- * this list doesn't know yet.
+ * Warn (don't fail) on sync-option keys ArgoCD doesn't recognise, recovering some type-safety for the free-form
+ * escape hatch by catching typos like `ServerSideAply=true`. Only a warning, since ArgoCD may add options this list
+ * does not know yet.
  */
 function warnUnknownSyncOptions(options) {
   for (const opt of options) {
@@ -31858,13 +31652,11 @@ function readSyncOptions() {
 async function run$6(client, app) {
   const body = buildSyncBody(readSyncOptions());
   const timeoutSeconds = readTimeoutSeconds();
-  // Wrapped so a failed sync leaves a summary block too - the POST being
-  // rejected as much as the wait timing out. A step whose summary is empty
-  // exactly when it failed is the one you most wanted it for.
+  // Wrapped so a failed sync leaves a summary block too - the POST being rejected as much as the wait timing out.
+  // A step whose summary is empty exactly when it failed is the one you most wanted it for.
   try {
-    // Snapshot the operation ArgoCD reports before triggering ours, so the wait
-    // can tell a fresh failure from history (waitForApp's priorOperation). A
-    // dry run produces nothing to wait for, so it needs no snapshot.
+    // Snapshot the operation ArgoCD reports before triggering ours, so the wait can tell a fresh failure from
+    // history (waitForApp's priorOperation). A dry run produces nothing to wait for, so it needs no snapshot.
     const priorOperation = body.dryRun ? undefined : (await client.getApp(app)).status?.operationState;
     info(`Syncing ${app}...`);
     await client.sync(app, body);
@@ -31878,9 +31670,8 @@ async function run$6(client, app) {
       return
     }
 
-    // A selective sync (`resources`) only touches the listed resources, so the
-    // wait is scoped to them as well - like `argocd app sync --resource`, an
-    // unrelated resource that is legitimately OutOfSync must not hold it up.
+    // A selective sync only touches the listed resources, so the wait is scoped to them as well - like
+    // `argocd app sync --resource`, an unrelated resource that is legitimately OutOfSync must not hold it up.
     const status = await waitForApp(client, app, {
       timeoutSeconds,
       forSync: parseBool(getInput('wait-for-sync'), true),
@@ -31924,46 +31715,36 @@ async function run$6(client, app) {
 }
 
 /**
- * The `deploy` umbrella command. For each application it performs the same
- * sequence the deploy-application workflow used to run as shell:
+ * The `deploy` umbrella command. For each application it runs the same sequence the deploy-application workflow used
+ * to run as shell:
  *
  *   argocd app set <app> --parameter ...
- *   argocd app diff <app> --refresh && argocd app actions run <app> restart \
- *     --kind Deployment || argocd app sync <app>
+ *   argocd app diff <app> --refresh && argocd app actions run <app> restart --kind Deployment || argocd app sync <app>
  *   argocd app wait <app> --timeout <t>
  *
- * i.e. set params, refresh+diff, then **no rendered diff → restart** /
- * **rendered diff → sync**, then wait for the result.
+ * i.e. set params, refresh+diff, then **no rendered diff → restart** / **rendered diff → sync**, then wait.
  *
- * Targets are either a single `app` or a list of `applications`; every target
- * is deployed with the same settings (parameters, timeout, refresh, …).
+ * Targets are a single `app` or a list of `applications`; every target gets the same settings.
  */
 
 /**
- * Parse the `restart` input into the list of workload kinds to restart on a
- * no-diff deploy. `false`/empty → [] (disabled), otherwise a comma-separated
- * list of explicit kinds (e.g. "Deployment" or "Deployment,StatefulSet").
+ * Parse `restart` into the workload kinds to restart on a no-diff deploy. `false`/empty → [] (disabled), otherwise a
+ * comma-separated list of explicit kinds ("Deployment", "Deployment,StatefulSet").
  */
 function parseRestartKinds(value) {
   const v = (value || '').trim();
   if (!v || /^(false|0|no|off)$/i.test(v)) return []
-  return v
-    .split(',')
-    .map((k) => k.trim())
-    .filter(Boolean)
+  return v.split(',').map((k) => k.trim()).filter(Boolean)
 }
 
 /** Read the settings applied to every target application. */
 function readSettings() {
-  // Read once and handed to readRolloutFailureOptions below: parsing `timeout`
-  // twice means warning twice about one malformed value.
+  // Read once and handed to readRolloutFailureOptions below: parsing `timeout` twice warns twice about one mistake.
   const timeout = readTimeoutSeconds();
   return {
     parameters: getInput('parameters'),
-    // `deploy`'s step 1 is `set`, so it takes the same three spec inputs. They
-    // used to be read only by the `set` command, which meant a deploy given
-    // `kustomize-images` - the natural way to ship a Kustomize app - silently
-    // ignored them and then synced the unchanged spec.
+    // `deploy`'s step 1 is `set`, so it takes the same three spec inputs. Read only by `set` before, which meant a
+    // deploy given `kustomize-images` - the natural way to ship a Kustomize app - ignored them and synced unchanged.
     unsetParameters: getInput('unset-parameters'),
     kustomizeImages: getInput('kustomize-images'),
     sourceName: getInput('source-name'),
@@ -31976,32 +31757,24 @@ function readSettings() {
     forSync: parseBool(getInput('wait-for-sync'), true),
     forHealth: parseBool(getInput('wait-for-health'), true),
     forOperation: parseBool(getInput('wait-for-operation'), true),
-    // Kept as one object rather than spread, so deployOne can forward the whole
-    // group to waitForApp. Spreading it here would mean re-listing every key at
-    // the call site - the drift readRolloutFailureOptions exists to prevent.
+    // Kept as one object rather than spread, so deployOne can forward the whole group to waitForApp. Spreading here
+    // would mean re-listing every key at the call site - the drift readRolloutFailureOptions exists to prevent.
     rolloutFailure: readRolloutFailureOptions({ timeoutSeconds: timeout }),
-    // Latch for warnRestartDrift, held here rather than at module scope so it
-    // resets with each run() (readSettings is called once per run).
+    // Latch for warnRestartDrift, here rather than at module scope so it resets per run() call.
     restartDriftWarned: false
   }
 }
 
 /**
- * Warn that a restart and `wait-for-sync` cannot both be satisfied. A rollout
- * restart patches the live workload with `kubectl.kubernetes.io/restartedAt`,
- * which ArgoCD reports as OutOfSync unless that field is covered by
- * `ignoreDifferences` - so the (scoped) post-restart wait never sees the
- * restarted workload reach Synced and burns the whole timeout, then reports the
- * very drift the restart itself caused. README documents this; the cost of not
- * having read it is 600s of silence per application, at the default.
+ * Warn that a restart and `wait-for-sync` cannot both be satisfied. A rollout restart patches the live workload with
+ * `kubectl.kubernetes.io/restartedAt`, which ArgoCD reports as OutOfSync unless `ignoreDifferences` covers it - so the
+ * scoped post-restart wait never sees the workload reach Synced, burns the whole timeout, and then reports the very
+ * drift the restart caused. README documents it; the cost of not having read that is 600s of silence per app.
  *
- * Warned when a restart actually happens rather than from the inputs in
- * readSettings, because `restart` only applies to the no-diff case: a run that
- * finds a diff syncs instead and has nothing to be warned about, and warning
- * there anyway would fire on the runs that worked. Latched to once per run, the
- * way readRolloutFailureOptions treats the grace-vs-timeout warning - a parallel
- * deploy of eight should say this once, about the one setting. The check and the
- * set are synchronous, so the latch needs no guarding against the parallel path.
+ * Warned when a restart actually happens rather than from the inputs, because `restart` only applies to the no-diff
+ * case: a run that finds a diff syncs instead and has nothing to be warned about, so warning from the inputs would
+ * fire on the runs that worked. Latched to once per run, as readRolloutFailureOptions treats the grace-vs-timeout
+ * warning. The check and the set are synchronous, so the latch needs no guarding against the parallel path.
  */
 function warnRestartDrift(settings, kinds) {
   if (settings.restartDriftWarned) return
@@ -32016,10 +31789,7 @@ function warnRestartDrift(settings, kinds) {
   );
 }
 
-/**
- * Resolve the list of application names from either `applications` (a JSON
- * array of names, or a newline/comma-separated list) or the single `app` input.
- */
+/** Resolve the application names from `applications` (JSON array or newline/comma list) or the single `app`. */
 function resolveAppNames(app, applicationsRaw) {
   const raw = (applicationsRaw || '').trim();
   if (raw) {
@@ -32040,17 +31810,13 @@ function resolveAppNames(app, applicationsRaw) {
     if (names.length === 0) {
       throw new Error('`applications` did not contain any application names.')
     }
-    // Deduped: a repeated name deploys the same application twice at once, and
-    // the two runs then fight over its spec - each one's PUT overwrites the
-    // other's, which setParameters detects as a concurrent write and, after
-    // MAX_SPEC_ATTEMPTS, fails the deploy. A duplicate is never intentional, so
-    // say so rather than silently deploying one fewer application than listed.
+    // Deduped: a repeated name deploys the same application twice at once, and the two runs then fight over its
+    // spec - each PUT overwrites the other, which setParameters reads back as a lost update and, after
+    // MAX_SPEC_ATTEMPTS, fails the deploy. Never intentional, so say so rather than silently deploying one fewer.
     const unique = [...new Set(names)];
     if (unique.length !== names.length) {
       const repeated = [...new Set(names.filter((n, i) => names.indexOf(n) !== i))];
-      warning(
-        `\`applications\` lists ${repeated.join(', ')} more than once; each is deployed once.`
-      );
+      warning(`\`applications\` lists ${repeated.join(', ')} more than once; each is deployed once.`);
     }
     return unique
   }
@@ -32061,17 +31827,15 @@ function resolveAppNames(app, applicationsRaw) {
 }
 
 /**
- * Cap on how many applications deploy concurrently in parallel mode. A fixed
- * pool of workers drains the queue, so any number of apps can be passed without
- * opening an unbounded number of connections to the ArgoCD gateway at once.
+ * Cap on how many applications deploy concurrently. A fixed pool of workers drains the queue, so any number of apps
+ * can be passed without opening an unbounded number of connections to the ArgoCD gateway at once.
  */
 const MAX_PARALLEL = 8;
 
 /**
- * Run `worker` over `items` with at most `limit` in flight at once: a fixed pool
- * of `limit` workers drains a shared queue (`limit >= items.length` just runs
- * them all). Resolves to a Promise.allSettled-style array aligned to `items`, so
- * a single failure never rejects the whole batch.
+ * Run `worker` over `items` with at most `limit` in flight: a fixed pool of workers drains a shared queue
+ * (`limit >= items.length` just runs them all). Resolves to a Promise.allSettled-style array aligned to `items`, so a
+ * single failure never rejects the whole batch.
  */
 async function settledWithConcurrency(items, limit, worker) {
   if (limit >= items.length) {
@@ -32107,10 +31871,9 @@ async function deployOne(client, app, settings) {
     images: []
   };
 
-  // 1. Update the application spec - Helm parameters to set or unset, Kustomize
-  //    image overrides - skipped when none of the three is provided (setParameters
-  //    throws on an empty change set, which for `set` is a misuse and for `deploy`
-  //    is just the ordinary "no spec change, only a sync" case).
+  // 1. Update the spec - Helm parameters to set or unset, Kustomize image overrides. Skipped when none of the three
+  //    is given: setParameters throws on an empty change set, which for `set` is a misuse but for `deploy` is just
+  //    the ordinary "no spec change, only a sync" case.
   const params = toParams(settings.parameters);
   if (params.length > 0 || settings.unsetParameters || settings.kustomizeImages) {
     await setParameters(client, app, {
@@ -32127,41 +31890,31 @@ async function deployOne(client, app, settings) {
   const diff = await computeDiff(client, app, { refresh: settings.refresh, log });
   logDiff(app, diff, { log, unified: settings.unified });
   result.diff = diff.hasDiff;
-  // When unified-diff is on, stash the rendered (Secret-masked) +/- block so the
-  // step summary can show it per app. Kept off the `results` output (stripped in
-  // run) to avoid bloating it.
+  // With unified-diff on, stash the rendered (Secret-masked) +/- block so the step summary can show it per app.
+  // Kept off the `results` output (stripped in run) to avoid bloating it.
   if (settings.unified && diff.hasDiff) {
     result.diffText = renderUnifiedDiff(diff.resources);
   }
-  // Container-image transitions (old → new) drive the summary's Details cell, so
-  // a successful row shows what changed rather than just the end-state image.
+  // Image transitions (old → new) drive the summary's Details cell, so a row shows what changed, not the end state.
   if (diff.hasDiff) {
     result.imageChanges = imageChanges(diff.resources);
   }
 
-  // 3. Rendered diff → sync. No diff → restart the chosen workloads (if any),
-  //    otherwise nothing: the app is already in its desired state.
+  // 3. Rendered diff → sync. No diff → restart the chosen workloads if any, otherwise nothing: already converged.
   //
-  //    A "no diff" computed against stale state is not evidence there is nothing
-  //    to do - the refresh simply did not land in time - so it syncs as well: an
-  //    ArgoCD sync of an already-converged app is a no-op, while trusting the
-  //    stale diff is how a deploy silently ships nothing. That belongs in the
-  //    first branch, ahead of `restart`, rather than in a fallback after it:
-  //    with `restart` set, a stale no-diff would otherwise restart the workload
-  //    against the *old* spec and report `restarted`, and the new image would
-  //    never be synced at all - the very case the check exists to catch.
+  //    A "no diff" computed against stale state is not evidence there is nothing to do - the refresh simply did not
+  //    land in time - so that syncs as well: an ArgoCD sync of an already-converged app is a no-op, while trusting
+  //    the stale diff is how a deploy silently ships nothing. It belongs in the first branch, ahead of `restart`,
+  //    not in a fallback after it: with `restart` set, a stale no-diff would otherwise restart the workload against
+  //    the *old* spec and report `restarted`, and the new image would never be synced at all.
   //
-  //    `waitOn` is the set of resources the wait below is scoped to. A full sync
-  //    and a no-op leave it empty (wait on the whole app). A selective sync
-  //    (`resources`) and a restart only touch some resources, so only those are
-  //    waited on - an unrelated resource that is legitimately OutOfSync (an HPA,
-  //    say) must not turn a successful restart into a sync-wait timeout.
+  //    `waitOn` is what the wait below is scoped to. A full sync and a no-op leave it empty (wait on the whole app).
+  //    A selective sync and a restart touch only some resources, so only those are waited on - an unrelated resource
+  //    that is legitimately OutOfSync (an HPA, say) must not turn a successful restart into a sync-wait timeout.
   //
-  //    The operation ArgoCD reports right now is snapshotted *before* we act. A
-  //    restart is a resource action, not an operation, so afterwards the app
-  //    still shows the previous sync's outcome - a failed one must read as
-  //    history, not as this deploy failing. After a sync, anything newer than
-  //    the snapshot is ours.
+  //    The operation ArgoCD reports now is snapshotted *before* we act. A restart is a resource action, not an
+  //    operation, so afterwards the app still shows the previous sync's outcome - a failed one must read as history,
+  //    not as this deploy failing. After a sync, anything newer than the snapshot is ours.
   const priorOperation = (await client.getApp(app)).status?.operationState;
   let waitOn = [];
   if (diff.hasDiff || !diff.refreshed) {
@@ -32175,24 +31928,20 @@ async function deployOne(client, app, settings) {
     waitOn = settings.syncBody.resources || [];
   } else if (settings.restartKinds.length > 0) {
     const restarted = await restartResources(client, app, { kinds: settings.restartKinds, log });
-    // Nothing of the chosen kinds is part of this application, so no workload
-    // was touched - the same outcome as the branch below, and reported as such.
-    // `restart(0)` would otherwise claim a restart that did not happen, in the
-    // `results`/`summary` outputs a downstream step gates on as much as in the
-    // step summary, and would force a needless refresh on the first wait poll.
+    // Nothing of the chosen kinds is part of this application, so no workload was touched - the same outcome as the
+    // branch below, reported as such. `restart(0)` would otherwise claim a restart that did not happen, in the
+    // `results`/`summary` a downstream step gates on as much as in the step summary, and force a needless refresh.
     result.action = restarted.length > 0 ? `restart(${restarted.length})` : 'none';
     waitOn = restarted;
-    // Only once a workload was really patched, and only while the wait is going
-    // to insist on Synced - see warnRestartDrift.
+    // Only once a workload was really patched, and only while the wait will insist on Synced - see warnRestartDrift.
     if (restarted.length > 0 && settings.forSync) warnRestartDrift(settings, settings.restartKinds);
   } else {
     log(`No diff for ${app} - nothing to do.`);
     result.action = 'none';
   }
 
-  // 4. Wait for the resulting operation to settle. When we just triggered a
-  //    sync/restart, force a refresh on the first poll so we observe the new
-  //    operation rather than a cached pre-sync Synced/Healthy state.
+  // 4. Wait for the resulting operation to settle. Having just triggered a sync/restart, force a refresh on the
+  //    first poll so we observe the new operation rather than a cached pre-sync Synced/Healthy state.
   const status = await waitForApp(client, app, {
     timeoutSeconds: settings.timeout,
     forSync: settings.forSync,
@@ -32208,20 +31957,17 @@ async function deployOne(client, app, settings) {
   result.healthStatus = status.healthStatus;
   result.revision = status.revision;
   result.images = status.images;
-  // The scoped aggregate (when the wait was scoped) drives the summary's
-  // Sync/Health cells; like diffText it stays out of the `results` output.
+  // The scoped aggregate drives the summary's Sync/Health cells; like diffText it stays out of `results`.
   if (status.scope) result.scope = status.scope;
   result.status = statusForAction(result.action);
   return result
 }
 
 /**
- * Did this action actually restart a workload? The single spelling of that
- * question: the result status (statusForAction) and the label that renders it
- * (resultLabel) must not be able to disagree about it. A zero count is not a
- * restart - deployOne already collapses that case to `none`, and requiring a
- * non-zero count here means a `restart(0)` reaching this point could not be
- * reported as a restart either.
+ * Did this action actually restart a workload? The single spelling of that question: the result status
+ * (statusForAction) and the label rendering it (resultLabel) must not be able to disagree. A zero count is not a
+ * restart - deployOne already collapses that to `none`, and requiring a non-zero count here means a `restart(0)`
+ * reaching this point could not be reported as one either.
  */
 const isRestart = (action) => /^restart\([1-9]\d*\)$/.test(action);
 
@@ -32233,10 +31979,8 @@ function statusForAction(action) {
 }
 
 /**
- * Classify a per-application failure into a result status from the HTTP status
- * of the underlying ArgoCD error: 404 -> `missing` (the app does not exist),
- * 403 -> `forbidden` (ArgoCD returns this both for a non-existent app and a
- * genuine RBAC denial - "missing or no access"), anything else -> `failed`.
+ * Classify a per-application failure from the HTTP status of the underlying ArgoCD error: 404 -> `missing`,
+ * 403 -> `forbidden` (returned both for a non-existent app and a genuine RBAC denial), anything else -> `failed`.
  */
 function statusForError(err) {
   if (err?.status === 404) return 'missing'
@@ -32245,12 +31989,10 @@ function statusForError(err) {
 }
 
 /**
- * Statuses downgraded from job-failure to a warning by `ignore-missing`: the
- * app does not exist (404 `missing`) or ArgoCD masked a missing app as a 403
- * (`forbidden`). `forbidden` is included because, without a `project`, ArgoCD
- * returns 403 for a non-existent app - so covering only 404 would not catch the
- * common case. The cost is that a genuine RBAC denial is tolerated too; the app
- * is still reported, only the job-failure is suppressed.
+ * Statuses `ignore-missing` downgrades from job-failure to a warning: the app does not exist (404) or ArgoCD masked a
+ * missing app as 403. `forbidden` is included because, without a `project`, ArgoCD returns 403 for a non-existent
+ * app, so covering only 404 would miss the common case. The cost is tolerating a genuine RBAC denial too; the app is
+ * still reported, only the job-failure is suppressed.
  */
 const tolerated = (r) => r.status === 'missing' || r.status === 'forbidden';
 
@@ -32288,9 +32030,7 @@ async function run$5(client, app) {
 
   let results;
   if (parallel && apps.length > 1) {
-    const settled = await settledWithConcurrency(apps, MAX_PARALLEL, (name) =>
-      deployOne(client, name, settings)
-    );
+    const settled = await settledWithConcurrency(apps, MAX_PARALLEL, (name) => deployOne(client, name, settings));
     results = settled.map((s, i) => (s.status === 'fulfilled' ? s.value : toError(apps[i], s.reason)));
   } else {
     results = [];
@@ -32301,8 +32041,7 @@ async function run$5(client, app) {
         error(`[${name}] ${err instanceof Error ? err.message : err}`);
         const errored = toError(name, err);
         results.push(errored);
-        // A tolerated (not-found) app under ignore-missing must not trip
-        // fail-fast and abort the rest of the batch.
+        // A tolerated (not-found) app under ignore-missing must not trip fail-fast and abort the rest.
         if (failFast && !(ignoreMissing && tolerated(errored))) break
       }
     }
@@ -32312,13 +32051,11 @@ async function run$5(client, app) {
   const succeeded = results.filter((r) => !r.error);
   const outcome = failures.length === 0 ? 'success' : succeeded.length === 0 ? 'failure' : 'partial';
 
-  // `diffText`/`imageChanges`/`scope` are summary-only; keep them out of the
-  // output so its documented shape stays stable.
+  // `diffText`/`imageChanges`/`scope` are summary-only; keep them out of the output so its shape stays stable.
   setOutput('results', JSON.stringify(results.map(({ diffText, imageChanges: _i, scope: _s, ...r }) => r)));
   setOutput('outcome', outcome);
-  // `summary` groups names by status so a downstream step can render "updated /
-  // not found / forbidden / failed" without reparsing `results`. The names that
-  // did not deploy are the union of its missing/forbidden/failed buckets.
+  // `summary` groups names by status so a downstream step can render "updated / not found / forbidden / failed"
+  // without reparsing `results`. The names that did not deploy are the union of the last three buckets.
   setOutput('summary', JSON.stringify(summarize(results)));
   // Convenience scalar outputs when deploying exactly one application.
   if (results.length === 1 && !results[0].error) {
@@ -32331,9 +32068,8 @@ async function run$5(client, app) {
 
   await reportStatus(client, results, outcome);
 
-  // ignore-missing downgrades not-found / 403 apps to a warning; allow-failure
-  // (if set) tolerates every failure. Whatever remains is a hard failure that
-  // fails the job.
+  // ignore-missing downgrades not-found / 403 apps to a warning; allow-failure tolerates every failure. Whatever
+  // remains is a hard failure that fails the job.
   const ignored = ignoreMissing ? failures.filter(tolerated) : [];
   const blocking = failures.filter((f) => !ignored.includes(f));
 
@@ -32371,9 +32107,8 @@ function errorLabel(status) {
 }
 
 /**
- * The Details cell for a successful deploy: the image transition (`old → new`,
- * shortened to `basename:tag`) when a container image changed, otherwise the
- * running image(s). Multiple changes stack with a line break.
+ * The Details cell for a successful deploy: the image transition (`old → new`, shortened to `basename:tag`) when a
+ * container image changed, otherwise the running image(s). Multiple changes stack with a line break.
  */
 function detailsCell(r) {
   if (r.imageChanges && r.imageChanges.length > 0) {
@@ -32419,24 +32154,19 @@ async function reportStatus(client, results, outcome) {
           detailsCell(r)
         ]
   );
-  const lines = [
-    headline,
-    '',
-    table(['Application', 'Result', 'Sync', 'Health', 'Details'], rows)
-  ];
-  // When a wait was scoped (restart / selective sync), the Sync and Health cells
-  // lead with the selected resources' status and add the application-wide one
-  // in parentheses if it differs; say so once, so `Synced (app OutOfSync)` reads
-  // as intended rather than as a contradiction.
+  const lines = [headline, '', table(['Application', 'Result', 'Sync', 'Health', 'Details'], rows)];
+  // When a wait was scoped (restart / selective sync), the Sync and Health cells lead with the selected resources'
+  // status and add the app-wide one in parentheses if it differs; say so once, so `Synced (app OutOfSync)` reads as
+  // intended rather than as a contradiction.
   if (results.some((r) => r.scope)) {
     lines.push(
       '',
-      'Sync/Health show the restarted or selectively synced resources; where the whole application differs, its status follows in parentheses.'
+      'Sync/Health show the restarted or selectively synced resources; where the whole application differs, ' +
+        'its status follows in parentheses.'
     );
   }
-  // Per-application unified diff (when unified-diff is set), shown expanded under
-  // a per-app heading. Secret values are already masked in the rendered text.
-  // Apps without a rendered diff add nothing.
+  // Per-application unified diff (when unified-diff is set), under a per-app heading. Secret values are already
+  // masked in the rendered text; apps without a rendered diff add nothing.
   for (const r of results) {
     if (r.diffText) {
       lines.push('', `**Diff for ${code(r.app)}**`, '', '```diff', r.diffText, '```');
@@ -32445,10 +32175,7 @@ async function reportStatus(client, results, outcome) {
   await writeSummary('ArgoCD Deploy', lines);
 }
 
-/**
- * Read-only status fetch. Mirrors `argocd app get`: it changes nothing and
- * just exposes the application's current state as outputs.
- */
+/** Read-only status fetch. Mirrors `argocd app get`: changes nothing, just exposes current state as outputs. */
 async function run$4(client, app) {
   const refresh = getInput('refresh');
   const application = await client.getApp(app, refresh ? { refresh } : {});
@@ -32456,8 +32183,7 @@ async function run$4(client, app) {
   const status = application.status || {};
   const syncStatus = status.sync?.status || 'Unknown';
   const healthStatus = status.health?.status || 'Unknown';
-  const revision =
-    status.sync?.revision || (status.sync?.revisions || []).join(',') || '';
+  const revision = status.sync?.revision || (status.sync?.revisions || []).join(',') || '';
   const images = status.summary?.images || [];
   const history = status.history || [];
 
@@ -32487,11 +32213,8 @@ async function run$4(client, app) {
 }
 
 /**
- * Resolve which deployment-history id to roll back to. Mirrors
- * `argocd app rollback <app> [ID]`:
- *   - explicit `id`        → that history entry
- *   - explicit `revision`  → the most recent history entry for that revision
- *   - neither              → the previous deployment (second-newest entry)
+ * Resolve which deployment-history id to roll back to. Mirrors `argocd app rollback <app> [ID]`: an explicit `id` is
+ * that entry, an explicit `revision` its most recent entry, neither the previous deployment (second-newest).
  *
  * @param {Array<{id:number,revision:string}>} history `status.history`
  * @returns {number} the history id to roll back to
@@ -32530,9 +32253,8 @@ async function run$3(client, app) {
   const prune = parseBool(getInput('prune'), false);
   const timeoutSeconds = readTimeoutSeconds();
 
-  // Wrapped from the history read onwards, so "no deployment history to roll
-  // back to" and a rejected rollback leave a summary block as much as a timed
-  // out wait does.
+  // Wrapped from the history read onwards, so "no deployment history to roll back to" and a rejected rollback leave
+  // a summary block as much as a timed-out wait does.
   try {
     const application = await client.getApp(app);
     const id = resolveRollbackId(application.status?.history, {
@@ -32551,9 +32273,8 @@ async function run$3(client, app) {
       return
     }
 
-    // The application was read before the rollback was triggered, so its
-    // operation state is the pre-action snapshot: only an operation newer than
-    // it - the rollback itself - may fail this wait.
+    // The application was read before the rollback was triggered, so its operation state is the pre-action
+    // snapshot: only an operation newer than it - the rollback itself - may fail this wait.
     const status = await waitForApp(client, app, {
       timeoutSeconds,
       forSync: parseBool(getInput('wait-for-sync'), true),
@@ -32572,7 +32293,15 @@ async function run$3(client, app) {
       '',
       table(
         ['Application', 'Result', 'Sync', 'Health', 'Details'],
-        [[appLink(app, client), ok(`Rolled back (#${id})`), status.syncStatus, status.healthStatus, imagesCell(status.images)]]
+        [
+          [
+            appLink(app, client),
+            ok(`Rolled back (#${id})`),
+            status.syncStatus,
+            status.healthStatus,
+            imagesCell(status.images)
+          ]
+        ]
       )
     ]);
   } catch (err) {
@@ -32589,10 +32318,7 @@ async function run$3(client, app) {
 /** At most this many history rows are rendered in the step summary. */
 const SUMMARY_ROWS = 10;
 
-/**
- * List an application's deployment history. Mirrors `argocd app history`.
- * Sets the `history` output to the raw JSON array (newest last, as stored).
- */
+/** List deployment history, as `argocd app history`. Sets the `history` output to the raw array (newest last). */
 async function run$2(client, app) {
   const application = await client.getApp(app);
   const history = application.status?.history || [];
@@ -32626,18 +32352,13 @@ async function run$2(client, app) {
   await writeSummary('ArgoCD History', lines);
 }
 
-/**
- * Terminate the application's currently running sync operation.
- * Mirrors `argocd app terminate-op`.
- */
+/** Terminate the application's currently running sync operation. Mirrors `argocd app terminate-op`. */
 async function run$1(client, app) {
   info(`Terminating the running operation for ${app}...`);
   await client.terminateOperation(app);
   info(`Termination requested for ${app}.`);
 
-  await writeSummary('ArgoCD Terminate Operation', [
-    `**Termination requested for ${appLink(app, client)}.**`
-  ]);
+  await writeSummary('ArgoCD Terminate Operation', [`**Termination requested for ${appLink(app, client)}.**`]);
 }
 
 const COMMANDS = {
@@ -32670,11 +32391,7 @@ async function createClient(config) {
   return ArgoClient.login(config)
 }
 
-/**
- * The main function for the action.
- *
- * @returns {Promise<void>} Resolves when the action is complete.
- */
+/** The action entrypoint: dispatch `command` to its handler, failing the workflow run on any error. */
 async function run() {
   try {
     const command = getInput('command', { required: true }).trim();
@@ -32682,9 +32399,7 @@ async function run() {
 
     const handler = COMMANDS[command];
     if (!handler) {
-      throw new Error(
-        `Unknown command "${command}". Expected one of: ${Object.keys(COMMANDS).join(', ')}.`
-      )
+      throw new Error(`Unknown command "${command}". Expected one of: ${Object.keys(COMMANDS).join(', ')}.`)
     }
 
     // `deploy` may take its application list from the `applications` input.
@@ -32698,7 +32413,6 @@ async function run() {
     info(`argocd app ${command}${application ? ` ${application}` : ''}`);
     await handler(client, application);
   } catch (error) {
-    // Fail the workflow run if an error occurs
     setFailed(error instanceof Error ? error.message : String(error));
   }
 }

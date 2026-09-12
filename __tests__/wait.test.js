@@ -15,10 +15,7 @@ const clientReturning = (application) => ({ getApp: async () => application })
  */
 const clientWalking = (apps) => {
   let i = 0
-  return {
-    getApp: async () => apps[Math.min(i++, apps.length - 1)],
-    getResourceTree: async () => ({ nodes: [] })
-  }
+  return { getApp: async () => apps[Math.min(i++, apps.length - 1)], getResourceTree: async () => ({ nodes: [] }) }
 }
 
 /**
@@ -84,12 +81,8 @@ describe('waitForApp operation reason', () => {
         health: { status: 'Healthy' }
       }
     }
-    await expect(waitForApp(clientReturning(app), 'app', opts())).rejects.toThrow(
-      /operation pending/
-    )
-    await expect(waitForApp(clientReturning(app), 'app', opts())).rejects.not.toThrow(
-      /operation Succeeded/
-    )
+    await expect(waitForApp(clientReturning(app), 'app', opts())).rejects.toThrow(/operation pending/)
+    await expect(waitForApp(clientReturning(app), 'app', opts())).rejects.not.toThrow(/operation Succeeded/)
   })
 
   it('reports a live Running phase as-is', async () => {
@@ -100,9 +93,7 @@ describe('waitForApp operation reason', () => {
         health: { status: 'Healthy' }
       }
     }
-    await expect(waitForApp(clientReturning(app), 'app', opts())).rejects.toThrow(
-      /operation Running/
-    )
+    await expect(waitForApp(clientReturning(app), 'app', opts())).rejects.toThrow(/operation Running/)
   })
 })
 
@@ -284,11 +275,7 @@ describe('waitForApp Degraded fail-fast', () => {
     // polls the abort must come after the window, not on the second poll. A
     // flipped comparison or a units slip fails one half or the other.
     const started = Date.now()
-    const promise = waitForApp(
-      stuckDegraded,
-      'app',
-      graceOpts({ intervalMs: 5, degradedGraceMs: 60 })
-    )
+    const promise = waitForApp(stuckDegraded, 'app', graceOpts({ intervalMs: 5, degradedGraceMs: 60 }))
     await expect(promise).rejects.toThrow(/Rollout Degraded for app/)
     expect(Date.now() - started).toBeGreaterThanOrEqual(60)
   })
@@ -348,7 +335,10 @@ describe('podFailureReason / findPodFailures', () => {
     const node = {
       kind: 'Pod',
       name: 'web-6f9c4d8b7-abcde',
-      health: { status: 'Degraded', message: 'back-off 2m40s restarting failed container=web pod=web-6f9c4d8b7-abcde_ns(...)' },
+      health: {
+        status: 'Degraded',
+        message: 'back-off 2m40s restarting failed container=web pod=web-6f9c4d8b7-abcde_ns(...)'
+      },
       info: [
         { name: 'Status Reason', value: 'CrashLoopBackOff' },
         { name: 'Restart Count', value: '5' }
@@ -591,7 +581,11 @@ describe('waitForApp scoped to resources', () => {
   })
 
   it('still waits on a scoped resource that is itself OutOfSync, naming it in the timeout', async () => {
-    const promise = waitForApp(clientReturning(appWith({ status: 'OutOfSync' })), 'app', scopedOpts({ timeoutSeconds: 0 }))
+    const promise = waitForApp(
+      clientReturning(appWith({ status: 'OutOfSync' })),
+      'app',
+      scopedOpts({ timeoutSeconds: 0 })
+    )
     await expect(promise).rejects.toThrow(/Deployment\/ns\/web sync=OutOfSync/)
     await expect(promise).rejects.not.toThrow(/HorizontalPodAutoscaler/)
   })
@@ -618,7 +612,10 @@ describe('waitForApp scoped to resources', () => {
       status: {
         sync: { status: 'OutOfSync' },
         health: { status: 'Degraded' },
-        resources: [{ group: '', kind: 'ConfigMap', namespace: 'ns', name: 'cfg', status: 'Synced' }, { ...hpa, status: 'OutOfSync' }]
+        resources: [
+          { group: '', kind: 'ConfigMap', namespace: 'ns', name: 'cfg', status: 'Synced' },
+          { ...hpa, status: 'OutOfSync' }
+        ]
       }
     }
     const status = await waitForApp(
@@ -634,7 +631,9 @@ describe('waitForApp scoped to resources', () => {
       status: {
         sync: { status: 'OutOfSync' },
         health: { status: 'Healthy' },
-        resources: [{ group: 'batch', kind: 'Job', namespace: 'ns', name: 'migrate', hook: true, health: { status: 'Healthy' } }]
+        resources: [
+          { group: 'batch', kind: 'Job', namespace: 'ns', name: 'migrate', hook: true, health: { status: 'Healthy' } }
+        ]
       }
     }
     const status = await waitForApp(
@@ -703,7 +702,9 @@ describe('waitForApp scoped to resources', () => {
       }
     }
     // Namespaced scope: only ns "a" is selected, which is Synced.
-    const scopedToA = await waitForApp(clientReturning(app), 'app', scopedOpts({ resources: [{ ...web, namespace: 'a' }] }))
+    const scopedToA = await waitForApp(clientReturning(app), 'app', scopedOpts({
+      resources: [{ ...web, namespace: 'a' }]
+    }))
     expect(scopedToA.scope.resources).toEqual(['Deployment/a/web'])
     // Namespace-less scope: both are selected, and "b" is OutOfSync.
     const both = waitForApp(clientReturning(app), 'app', scopedOpts({ timeoutSeconds: 0 }))
@@ -739,7 +740,10 @@ describe('waitForApp scoped to resources', () => {
   })
 
   it('fails fast when a scoped resource is Degraded, reporting only scoped problems', async () => {
-    const app = appWith({ health: { status: 'Degraded', message: 'ProgressDeadlineExceeded' } }, { health: { status: 'Degraded' } })
+    const app = appWith(
+      { health: { status: 'Degraded', message: 'ProgressDeadlineExceeded' } },
+      { health: { status: 'Degraded' } }
+    )
     app.status.resources[1].health = { status: 'Degraded', message: 'hpa noise' }
     const client = { getApp: async () => app, getResourceTree: async () => ({ nodes: [] }) }
     const promise = waitForApp(client, 'app', scopedOpts({ degradedGraceMs: 0 }))
@@ -752,14 +756,46 @@ describe('waitForApp scoped to resources', () => {
   const tree = ({ webReason, otherReason }) => ({
     nodes: [
       { ...WEB, uid: 'd1' },
-      { group: 'apps', kind: 'ReplicaSet', namespace: 'ns', name: 'web-6f9', uid: 'r1', parentRefs: [{ ...WEB, uid: 'd1' }] },
+      {
+        group: 'apps',
+        kind: 'ReplicaSet',
+        namespace: 'ns',
+        name: 'web-6f9',
+        uid: 'r1',
+        parentRefs: [{ ...WEB, uid: 'd1' }]
+      },
       { group: 'apps', kind: 'Deployment', namespace: 'ns', name: 'other', uid: 'd2' },
-      { group: 'apps', kind: 'ReplicaSet', namespace: 'ns', name: 'other-a1', uid: 'r2', parentRefs: [{ group: 'apps', kind: 'Deployment', namespace: 'ns', name: 'other', uid: 'd2' }] },
+      {
+        group: 'apps',
+        kind: 'ReplicaSet',
+        namespace: 'ns',
+        name: 'other-a1',
+        uid: 'r2',
+        parentRefs: [{ group: 'apps', kind: 'Deployment', namespace: 'ns', name: 'other', uid: 'd2' }]
+      },
       ...(webReason
-        ? [{ kind: 'Pod', namespace: 'ns', name: 'web-6f9-x', uid: 'p1', parentRefs: [{ group: 'apps', kind: 'ReplicaSet', namespace: 'ns', name: 'web-6f9', uid: 'r1' }], info: [{ name: 'Status Reason', value: webReason }] }]
+        ? [
+            {
+              kind: 'Pod',
+              namespace: 'ns',
+              name: 'web-6f9-x',
+              uid: 'p1',
+              parentRefs: [{ group: 'apps', kind: 'ReplicaSet', namespace: 'ns', name: 'web-6f9', uid: 'r1' }],
+              info: [{ name: 'Status Reason', value: webReason }]
+            }
+          ]
         : []),
       ...(otherReason
-        ? [{ kind: 'Pod', namespace: 'ns', name: 'other-a1-y', uid: 'p2', parentRefs: [{ group: 'apps', kind: 'ReplicaSet', namespace: 'ns', name: 'other-a1', uid: 'r2' }], info: [{ name: 'Status Reason', value: otherReason }] }]
+        ? [
+            {
+              kind: 'Pod',
+              namespace: 'ns',
+              name: 'other-a1-y',
+              uid: 'p2',
+              parentRefs: [{ group: 'apps', kind: 'ReplicaSet', namespace: 'ns', name: 'other-a1', uid: 'r2' }],
+              info: [{ name: 'Status Reason', value: otherReason }]
+            }
+          ]
         : [])
     ]
   })
@@ -768,12 +804,25 @@ describe('waitForApp scoped to resources', () => {
     const t = tree({ webReason: 'CrashLoopBackOff', otherReason: 'ImagePullBackOff' })
     expect(findPodFailures(t).map((f) => f.name).sort()).toEqual(['other-a1-y', 'web-6f9-x'])
     expect(findPodFailures(t, [web]).map((f) => f.name)).toEqual(['web-6f9-x'])
-    expect(findPodFailures(t, [{ group: 'apps', kind: 'Deployment', name: 'other' }]).map((f) => f.name)).toEqual(['other-a1-y'])
+    expect(findPodFailures(t, [{ group: 'apps', kind: 'Deployment', name: 'other' }]).map((f) => f.name)).toEqual([
+      'other-a1-y'
+    ])
     // A parentRef whose node is missing from the tree is still matched on its identity.
-    const orphanRef = { nodes: [{ kind: 'Pod', name: 'p', parentRefs: [{ ...WEB, uid: 'gone' }], info: [{ name: 'Status Reason', value: 'ErrImagePull' }] }] }
+    const orphanRef = {
+      nodes: [
+        {
+          kind: 'Pod',
+          name: 'p',
+          parentRefs: [{ ...WEB, uid: 'gone' }],
+          info: [{ name: 'Status Reason', value: 'ErrImagePull' }]
+        }
+      ]
+    }
     expect(findPodFailures(orphanRef, [web]).map((f) => f.name)).toEqual(['p'])
     // A bare Pod named in the scope matches itself.
-    const barePod = { nodes: [{ kind: 'Pod', namespace: 'ns', name: 'solo', info: [{ name: 'Status Reason', value: 'ErrImagePull' }] }] }
+    const barePod = {
+      nodes: [{ kind: 'Pod', namespace: 'ns', name: 'solo', info: [{ name: 'Status Reason', value: 'ErrImagePull' }] }]
+    }
     expect(findPodFailures(barePod, [{ group: '', kind: 'Pod', name: 'solo' }]).map((f) => f.name)).toEqual(['solo'])
   })
 
@@ -788,7 +837,8 @@ describe('waitForApp scoped to resources', () => {
     const progressing = appWith({ health: { status: 'Progressing' } })
     const client = clientPolling([
       { app: progressing, tree: tree({ otherReason: 'ImagePullBackOff' }) },
-      { app: progressing, tree: tree({ otherReason: 'ImagePullBackOff' }) }, // unscoped, this poll would abort (image threshold 2)
+      // unscoped, this poll would abort (image threshold 2)
+      { app: progressing, tree: tree({ otherReason: 'ImagePullBackOff' }) },
       { app: appWith({}), tree: { nodes: [] } }
     ])
     const status = await waitForApp(client, 'app', scopedOpts({ podCheckIntervalMs: 0 }))
@@ -830,7 +880,9 @@ describe('isPriorOperation', () => {
   })
 
   it('is false for a newer operation, or when there is nothing to compare', () => {
-    expect(isPriorOperation({ ...prior, startedAt: '2026-09-01T11:00:00Z', finishedAt: '2026-09-01T11:00:02Z' }, prior)).toBe(false)
+    expect(
+      isPriorOperation({ ...prior, startedAt: '2026-09-01T11:00:00Z', finishedAt: '2026-09-01T11:00:02Z' }, prior)
+    ).toBe(false)
     expect(isPriorOperation(undefined, prior)).toBe(false)
     expect(isPriorOperation(prior, undefined)).toBe(false)
   })
@@ -843,15 +895,34 @@ describe('isPriorOperation', () => {
 
 describe('waitForApp prior operation', () => {
   const T = (m, s) => `2026-09-01T10:${m}:${s}Z`
-  const oldFailed = { phase: 'Failed', message: 'old: sync failed', startedAt: T('00', '00'), finishedAt: T('00', '05') }
-  const newFailed = { phase: 'Failed', message: 'new: sync failed', startedAt: T('10', '00'), finishedAt: T('10', '03') }
+  const oldFailed = {
+    phase: 'Failed',
+    message: 'old: sync failed',
+    startedAt: T('00', '00'),
+    finishedAt: T('00', '05')
+  }
+  const newFailed = {
+    phase: 'Failed',
+    message: 'new: sync failed',
+    startedAt: T('10', '00'),
+    finishedAt: T('10', '03')
+  }
   // An app mid-rollout (Progressing, Synced) whose operationState is `op`.
   const rolling = (op) => ({
     status: {
       operationState: op,
       sync: { status: 'Synced' },
       health: { status: 'Progressing' },
-      resources: [{ group: 'apps', kind: 'Deployment', namespace: 'ns', name: 'web', status: 'Synced', health: { status: 'Progressing' } }]
+      resources: [
+        {
+          group: 'apps',
+          kind: 'Deployment',
+          namespace: 'ns',
+          name: 'web',
+          status: 'Synced',
+          health: { status: 'Progressing' }
+        }
+      ]
     }
   })
   const healthyAfter = {
@@ -877,19 +948,31 @@ describe('waitForApp prior operation', () => {
     let i = 0
     const lines = []
     const client = { getApp: async () => apps[Math.min(i++, apps.length - 1)] }
-    const status = await waitForApp(client, 'app', waitOpts({ timeoutSeconds: 600, priorOperation: oldFailed, log: (m) => lines.push(m) }))
+    const status = await waitForApp(
+      client,
+      'app',
+      waitOpts({ timeoutSeconds: 600, priorOperation: oldFailed, log: (m) => lines.push(m) })
+    )
     expect(status.healthStatus).toBe('Healthy')
     expect(lines.join('\n')).toContain('operation=Failed (prior, ignored)')
   })
 
   it('still fails fast on a Failed operation newer than the snapshot', async () => {
-    const promise = waitForApp(clientReturning(rolling(newFailed)), 'app', waitOpts({ timeoutSeconds: 600, priorOperation: oldFailed }))
+    const promise = waitForApp(
+      clientReturning(rolling(newFailed)),
+      'app',
+      waitOpts({ timeoutSeconds: 600, priorOperation: oldFailed })
+    )
     await expect(promise).rejects.toThrow(/Operation failed for app: operation: new: sync failed/)
   })
 
   it('treats the failure of an operation that was still running at the snapshot as news', async () => {
     const running = { phase: 'Running', startedAt: newFailed.startedAt }
-    const promise = waitForApp(clientReturning(rolling(newFailed)), 'app', waitOpts({ timeoutSeconds: 600, priorOperation: running }))
+    const promise = waitForApp(
+      clientReturning(rolling(newFailed)),
+      'app',
+      waitOpts({ timeoutSeconds: 600, priorOperation: running })
+    )
     await expect(promise).rejects.toThrow(/Operation failed/)
   })
 
@@ -899,7 +982,12 @@ describe('waitForApp prior operation', () => {
   })
 
   it('does not quote a successful operation message as a problem', async () => {
-    const app = rolling({ phase: 'Succeeded', message: 'successfully synced (all tasks run)', startedAt: T('00', '00'), finishedAt: T('00', '05') })
+    const app = rolling({
+      phase: 'Succeeded',
+      message: 'successfully synced (all tasks run)',
+      startedAt: T('00', '00'),
+      finishedAt: T('00', '05')
+    })
     app.status.sync.status = 'OutOfSync'
     const promise = waitForApp(clientReturning(app), 'app', waitOpts())
     await expect(promise).rejects.toThrow(/Timed out .*\(sync=OutOfSync, health=Progressing\)/)
@@ -907,7 +995,11 @@ describe('waitForApp prior operation', () => {
   })
 
   it('still quotes the message of a running operation on a timeout', async () => {
-    const app = rolling({ phase: 'Running', message: 'waiting for healthy state of apps/Deployment/web', startedAt: T('10', '00') })
+    const app = rolling({
+      phase: 'Running',
+      message: 'waiting for healthy state of apps/Deployment/web',
+      startedAt: T('10', '00')
+    })
     const promise = waitForApp(clientReturning(app), 'app', waitOpts())
     await expect(promise).rejects.toThrow(/waiting for healthy state/)
   })

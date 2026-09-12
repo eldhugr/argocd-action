@@ -1,10 +1,9 @@
 /**
- * The set -> diff -> (sync|restart|nothing) decision in `deploy`, driven
- * directly so each branch is reached without a 60s refresh wait.
+ * The set -> diff -> (sync|restart|nothing) decision in `deploy`, driven directly so each branch is reached without a
+ * 60s refresh wait.
  *
- * The ordering here is load-bearing and was wrong: the stale-refresh sync sat
- * *after* the restart branch, so with `restart` set a no-diff computed against
- * stale state restarted the workload against the old spec, reported success,
+ * The ordering is load-bearing and was wrong: the stale-refresh sync sat *after* the restart branch, so with
+ * `restart` set a no-diff computed against stale state restarted the workload against the old spec, reported success,
  * and never synced the new image.
  */
 import { jest, describe, it, expect, beforeEach } from '@jest/globals'
@@ -64,8 +63,7 @@ beforeEach(() => {
 })
 
 /** The single per-app entry of the `results` output for the last run. */
-const results = () =>
-  JSON.parse(core.setOutput.mock.calls.find(([name]) => name === 'results')[1])
+const results = () => JSON.parse(core.setOutput.mock.calls.find(([name]) => name === 'results')[1])
 
 describe('deploy: sync / restart / nothing', () => {
   it('syncs a stale no-diff instead of restarting, when restart is set', async () => {
@@ -125,19 +123,15 @@ describe('deploy: sync / restart / nothing', () => {
     await run(client, APP)
 
     expect(results()).toEqual([expect.objectContaining({ status: 'restarted', action: 'restart(1)' })])
-    expect(core.setOutput).toHaveBeenCalledWith(
-      'summary',
-      expect.stringContaining(`"restarted":["${APP}"]`)
-    )
+    expect(core.setOutput).toHaveBeenCalledWith('summary', expect.stringContaining(`"restarted":["${APP}"]`))
   })
 })
 
 /**
- * `restart` whose kinds match nothing in the application. restartResources logs
- * "No Deployment resources found ... to restart" and returns [], and the deploy
- * used to record that as `restart(0)` - which `statusForAction`'s `\d+` read as
- * a restart, so `results`/`summary` and the step summary all claimed a restart
- * that never touched a resource. Nothing happened, so it is `unchanged`.
+ * `restart` whose kinds match nothing. restartResources logs "No Deployment resources found ... to restart" and
+ * returns [], and the deploy used to record that as `restart(0)` - which `statusForAction`'s `\d+` read as a restart,
+ * so `results`/`summary` and the step summary all claimed a restart that never touched a resource. Nothing happened,
+ * so it is `unchanged`.
  */
 describe('deploy: a restart that matches no workload', () => {
   beforeEach(() => {
@@ -155,9 +149,7 @@ describe('deploy: a restart that matches no workload', () => {
   it('keeps the application out of the summary\'s restarted bucket', async () => {
     await run(client, APP)
 
-    const summary = JSON.parse(
-      core.setOutput.mock.calls.find(([name]) => name === 'summary')[1]
-    )
+    const summary = JSON.parse(core.setOutput.mock.calls.find(([name]) => name === 'summary')[1])
     expect(summary.restarted).toEqual([])
     expect(summary.unchanged).toEqual([APP])
   })
@@ -167,11 +159,7 @@ describe('deploy: a restart that matches no workload', () => {
     // triggered. Nothing was triggered, so it is a wasted `refresh=normal` GET.
     await run(client, APP)
 
-    expect(waitForApp).toHaveBeenCalledWith(
-      client,
-      APP,
-      expect.objectContaining({ refresh: undefined })
-    )
+    expect(waitForApp).toHaveBeenCalledWith(client, APP, expect.objectContaining({ refresh: undefined }))
   })
 
   it('still fails the job when the wait fails, rather than reporting no change', async () => {
@@ -183,10 +171,9 @@ describe('deploy: a restart that matches no workload', () => {
 })
 
 /**
- * A restart patches the workload with kubectl.kubernetes.io/restartedAt, which
- * ArgoCD calls OutOfSync unless ignoreDifferences covers it - so `restart` plus
- * the default `wait-for-sync: true` cannot both be satisfied and burns the whole
- * timeout in silence. README documented it; now the run says so, before the wait.
+ * A restart patches the workload with kubectl.kubernetes.io/restartedAt, which ArgoCD calls OutOfSync unless
+ * ignoreDifferences covers it - so `restart` plus the default `wait-for-sync: true` cannot both be satisfied and
+ * burns the whole timeout in silence. README documented it; now the run says so, before the wait.
  */
 describe('deploy: restart with wait-for-sync on', () => {
   const warnings = () => core.warning.mock.calls.map(([m]) => m)

@@ -18,10 +18,7 @@ export function parseParameters(raw) {
     })
 }
 
-/**
- * Pick the source to mutate. Single-source apps use `spec.source`; multi-source
- * apps require a source-name or 1-based source-position.
- */
+/** Pick the source to mutate. Single-source apps use `spec.source`; multi-source need a name or 1-based position. */
 function selectSource(spec, { sourceName, sourcePosition }) {
   if (Array.isArray(spec.sources) && spec.sources.length > 0) {
     if (sourceName) {
@@ -32,16 +29,12 @@ function selectSource(spec, { sourceName, sourcePosition }) {
     if (sourcePosition) {
       const pos = Number(sourcePosition)
       if (!Number.isInteger(pos) || pos < 1 || pos > spec.sources.length) {
-        throw new Error(
-          `source-position ${sourcePosition} out of range (1..${spec.sources.length})`
-        )
+        throw new Error(`source-position ${sourcePosition} out of range (1..${spec.sources.length})`)
       }
       return spec.sources[pos - 1]
     }
     if (spec.sources.length === 1) return spec.sources[0]
-    throw new Error(
-      'Application has multiple sources - set `source-name` or `source-position`.'
-    )
+    throw new Error('Application has multiple sources - set `source-name` or `source-position`.')
   }
   if (!spec.source) {
     spec.source = {}
@@ -72,11 +65,7 @@ export function removeHelmParameters(source, names) {
   return source
 }
 
-/**
- * The delimiter ArgoCD uses to split a kustomize image override into its
- * matchable name: the first of `=`, `:`, `@` present (else `:`). Mirrors
- * `KustomizeImage.delim()`.
- */
+/** The delimiter splitting a kustomize override into its matchable name: first of `=`, `:`, `@`, else `:`. */
 function kustomizeImageDelim(image) {
   for (const d of ['=', ':', '@']) {
     if (image.includes(d)) return d
@@ -85,9 +74,8 @@ function kustomizeImageDelim(image) {
 }
 
 /**
- * Whether an existing kustomize image override targets the same image as an
- * incoming one. Mirrors `KustomizeImage.Match`: cut both at the *incoming*
- * override's delimiter and compare the name part.
+ * Does an existing kustomize override target the same image as an incoming one? Mirrors `KustomizeImage.Match`: cut
+ * both at the *incoming* override's delimiter and compare the name part.
  */
 function kustomizeImageMatch(existing, incoming) {
   const delim = kustomizeImageDelim(incoming)
@@ -99,9 +87,8 @@ function kustomizeImageMatch(existing, incoming) {
 }
 
 /**
- * Upsert kustomize image overrides into a source, replacing an existing override
- * for the same image by match (else appending). Mirrors ArgoCD's
- * `ApplicationSourceKustomize.MergeImage`. No-op when none are given.
+ * Upsert kustomize image overrides, replacing an existing override for the same image by match (else appending).
+ * Mirrors `ApplicationSourceKustomize.MergeImage`. No-op when none are given.
  */
 export function applyKustomizeImages(source, images) {
   if (!images || images.length === 0) return source
@@ -116,10 +103,7 @@ export function applyKustomizeImages(source, images) {
   return source
 }
 
-/**
- * Normalize the `parameters` input, which may be a newline-separated string, an
- * array of `name=value` strings, or an array of `{ name, value }` objects.
- */
+/** Normalize `parameters`: a newline-separated string, an array of `name=value`, or an array of `{name, value}`. */
 export function toParams(parameters) {
   if (!parameters) return []
   if (Array.isArray(parameters)) {
@@ -129,10 +113,9 @@ export function toParams(parameters) {
 }
 
 /**
- * Is every requested change present in `source`? Used to detect a lost update:
- * ArgoCD's `PUT /spec` takes no resourceVersion, so it cannot reject a stale
- * write, and two runs against the same application will silently overwrite one
- * another. Reading our own write back is the only detection available.
+ * Is every requested change present in `source`? Detects a lost update: ArgoCD's `PUT /spec` takes no resourceVersion,
+ * so it cannot reject a stale write and two runs against one application silently overwrite each other. Reading our
+ * own write back is the only detection available.
  */
 export function changesApplied(source, { params = [], unset = [], images = [] }) {
   const helm = source?.helm?.parameters || []
@@ -148,50 +131,55 @@ export function changesApplied(source, { params = [], unset = [], images = [] })
 export const MAX_SPEC_ATTEMPTS = 3
 
 /**
- * Base delay before re-reading a spec that did not stick, doubled per attempt.
- *
- * Not a courtesy pause: ArgoCD serves `Get` from an informer cache, so a read
- * issued immediately after our own `PUT` can legitimately still show the
- * pre-write spec. With no delay all three attempts land inside a few hundred
- * milliseconds, all three see the same lagging snapshot, and the deploy fails
- * blaming a concurrent writer that does not exist. Backing off lets the cache
- * catch up, which is what separates a lagging read from a real conflict.
+ * Base delay before re-reading a spec that did not stick, doubled per attempt. Not a courtesy pause: ArgoCD serves
+ * `Get` from an informer cache, so a read issued immediately after our own `PUT` can legitimately still show the
+ * pre-write spec. With no delay all three attempts land inside a few hundred milliseconds, see the same lagging
+ * snapshot, and fail the deploy blaming a concurrent writer that does not exist. Backing off lets the cache catch up,
+ * which is what separates a lagging read from a real conflict.
  */
 export const SPEC_RETRY_BASE_MS = 500
 
 /**
- * Apply Helm parameters to an application's source and persist the spec.
- * Reusable op shared by the `set` and `deploy` commands. Returns the parsed
- * inputs ({ params, unset, images }) so callers don't have to re-parse them.
+ * Apply Helm parameters and Kustomize images to an application's source and persist the spec. Reusable op shared by
+ * `set` and `deploy`. Returns the parsed inputs ({ params, unset, images }) so callers need not re-parse them.
  *
- * The read-modify-write is verified and retried. `PUT /spec` has no optimistic
- * concurrency, so a second run landing between our GET and our PUT takes the
- * spec with it and our parameters are gone - the deploy then syncs the *other*
- * run's version and reports success. Reading the spec back catches that, and
- * re-applying converges: each attempt rebases on whatever is now current.
+ * The read-modify-write is verified and retried. `PUT /spec` has no optimistic concurrency, so a second run landing
+ * between our GET and our PUT takes the spec with it and our parameters are gone - the deploy then syncs the *other*
+ * run's version and reports success. Reading the spec back catches that, and re-applying converges: each attempt
+ * rebases on whatever is now current.
  */
-export async function setParameters(client, app, { parameters, unsetParameters, kustomizeImages, sourceName, sourcePosition, log = core.info, retryBaseMs = SPEC_RETRY_BASE_MS } = {}) {
+export async function setParameters(
+  client,
+  app,
+  {
+    parameters,
+    unsetParameters,
+    kustomizeImages,
+    sourceName,
+    sourcePosition,
+    log = core.info,
+    retryBaseMs = SPEC_RETRY_BASE_MS
+  } = {}
+) {
   const params = toParams(parameters)
   const unset = parseList(unsetParameters)
   const images = parseList(kustomizeImages)
   if (params.length === 0 && unset.length === 0 && images.length === 0) {
     throw new Error(
-      'command "set" requires at least one parameter to set (`parameters`), unset (`unset-parameters`), or a kustomize image (`kustomize-images`).'
+      'command "set" requires at least one parameter to set (`parameters`), unset (`unset-parameters`), ' +
+        'or a kustomize image (`kustomize-images`).'
     )
   }
 
-  // Arm GitHub's redaction before anything can transmit or print these values.
-  // The PUT below sends them, and a rejected spec comes back as an ArgoApiError
-  // carrying ArgoCD's own message - which routinely echoes the rendered helm
-  // invocation - into core.error, the step summary and the `results` output.
-  // Registering them alongside the log lines at the end of this function arms
-  // it only once the write has already succeeded, i.e. never on the path that
-  // actually prints a value.
+  // Arm GitHub's redaction before anything can transmit or print these values. The PUT below sends them, and a
+  // rejected spec comes back as an ArgoApiError carrying ArgoCD's own message - which routinely echoes the rendered
+  // helm invocation - into core.error, the step summary and the `results` output. Registering them alongside the log
+  // lines at the end of this function would arm it only once the write succeeded, never on the path that prints.
   for (const { name, value } of params) {
     if (value && isSecretName(name)) core.setSecret(value)
   }
 
-  for (let attempt = 1; ; attempt++) {
+  for (let attempt = 1;; attempt++) {
     const application = await client.getApp(app)
     const spec = application.spec
     const source = selectSource(spec, { sourceName, sourcePosition })
@@ -212,9 +200,8 @@ export async function setParameters(client, app, { parameters, unsetParameters, 
           'another run is most likely updating the same application concurrently.'
       )
     }
-    // "did not read back", not "was overwritten": at this point the two are
-    // indistinguishable from here, and the backoff below exists precisely
-    // because the innocent one (a lagging read) is real - see SPEC_RETRY_BASE_MS.
+    // "did not read back", not "was overwritten": from here the two are indistinguishable, and the backoff below
+    // exists precisely because the innocent one, a lagging read, is real - see SPEC_RETRY_BASE_MS.
     const delay = retryBaseMs * 2 ** (attempt - 1)
     core.warning(
       `Spec update for ${app} did not read back; retrying in ${delay}ms (${attempt}/${MAX_SPEC_ATTEMPTS}).`
@@ -244,10 +231,7 @@ function changeHeadline({ set = 0, unset = 0, images = 0 }, link) {
   if (set) parts.push(`set ${noun(set, 'parameter')}`)
   if (unset) parts.push(`unset ${noun(unset, 'parameter')}`)
   if (images) parts.push(`set ${noun(images, 'image')}`)
-  const phrase =
-    parts.length <= 1
-      ? parts.join('')
-      : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
+  const phrase = parts.length <= 1 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
   return `**${phrase.charAt(0).toUpperCase()}${phrase.slice(1)} on ${link}.**`
 }
 
@@ -264,7 +248,10 @@ export async function run(client, app) {
     ...params.map((p) => [code(p.name), code(isSecretName(p.name) ? MASK : p.value)]),
     ...unset.map((name) => [code(name), 'removed'])
   ]
-  const lines = [changeHeadline({ set: params.length, unset: unset.length, images: images.length }, appLink(app, client)), '']
+  const lines = [
+    changeHeadline({ set: params.length, unset: unset.length, images: images.length }, appLink(app, client)),
+    ''
+  ]
   if (paramRows.length > 0) lines.push(table(['Parameter', 'Value'], paramRows))
   if (images.length > 0) {
     if (paramRows.length > 0) lines.push('')

@@ -25,9 +25,7 @@ describe('resolveRollbackId', () => {
   })
 
   it('throws on an unknown revision', () => {
-    expect(() => resolveRollbackId(history, { revision: 'zzz' })).toThrow(
-      /revision zzz/
-    )
+    expect(() => resolveRollbackId(history, { revision: 'zzz' })).toThrow(/revision zzz/)
   })
 
   it('throws when there is no history', () => {
@@ -35,17 +33,11 @@ describe('resolveRollbackId', () => {
   })
 
   it('throws when there is only one entry and no target', () => {
-    expect(() => resolveRollbackId([{ id: 5, revision: 'x' }])).toThrow(
-      /no previous deployment/i
-    )
+    expect(() => resolveRollbackId([{ id: 5, revision: 'x' }])).toThrow(/no previous deployment/i)
   })
 
   it('picks the previous by id even if history is unordered', () => {
-    const unordered = [
-      { id: 3, revision: 'ccc' },
-      { id: 1, revision: 'aaa' },
-      { id: 2, revision: 'bbb' }
-    ]
+    const unordered = [{ id: 3, revision: 'ccc' }, { id: 1, revision: 'aaa' }, { id: 2, revision: 'bbb' }]
     expect(resolveRollbackId(unordered)).toBe(2)
   })
 })

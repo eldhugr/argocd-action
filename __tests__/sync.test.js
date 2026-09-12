@@ -20,60 +20,34 @@ describe('buildSyncBody', () => {
   })
 
   it('maps boolean conveniences onto sync options', () => {
-    const body = buildSyncBody({
-      replace: true,
-      serverSide: true,
-      applyOutOfSyncOnly: true
-    })
-    expect(body.syncOptions.items).toEqual([
-      'Replace=true',
-      'ServerSideApply=true',
-      'ApplyOutOfSyncOnly=true'
-    ])
+    const body = buildSyncBody({ replace: true, serverSide: true, applyOutOfSyncOnly: true })
+    expect(body.syncOptions.items).toEqual(['Replace=true', 'ServerSideApply=true', 'ApplyOutOfSyncOnly=true'])
   })
 
   it('merges explicit sync options with the boolean conveniences', () => {
-    const body = buildSyncBody({
-      syncOptions: ['CreateNamespace=true'],
-      replace: true
-    })
-    expect(body.syncOptions.items).toEqual([
-      'CreateNamespace=true',
-      'Replace=true'
-    ])
+    const body = buildSyncBody({ syncOptions: ['CreateNamespace=true'], replace: true })
+    expect(body.syncOptions.items).toEqual(['CreateNamespace=true', 'Replace=true'])
   })
 
   it('builds an apply strategy with force', () => {
-    expect(buildSyncBody({ force: true })).toEqual({
-      strategy: { apply: { force: true } }
-    })
+    expect(buildSyncBody({ force: true })).toEqual({ strategy: { apply: { force: true } } })
   })
 
   it('builds a hook strategy', () => {
-    expect(buildSyncBody({ strategy: 'hook' })).toEqual({
-      strategy: { hook: {} }
-    })
+    expect(buildSyncBody({ strategy: 'hook' })).toEqual({ strategy: { hook: {} } })
   })
 
   it('builds a hook strategy with force', () => {
-    expect(buildSyncBody({ strategy: 'hook', force: true })).toEqual({
-      strategy: { hook: { force: true } }
-    })
+    expect(buildSyncBody({ strategy: 'hook', force: true })).toEqual({ strategy: { hook: { force: true } } })
   })
 
   it('drops a duplicate produced by a flag and the same raw option', () => {
-    const body = buildSyncBody({
-      syncOptions: ['ServerSideApply=true'],
-      serverSide: true
-    })
+    const body = buildSyncBody({ syncOptions: ['ServerSideApply=true'], serverSide: true })
     expect(body.syncOptions.items).toEqual(['ServerSideApply=true'])
   })
 
   it('lets the boolean flag override a conflicting raw option', () => {
-    const body = buildSyncBody({
-      syncOptions: ['ServerSideApply=false'],
-      serverSide: true
-    })
+    const body = buildSyncBody({ syncOptions: ['ServerSideApply=false'], serverSide: true })
     expect(body.syncOptions.items).toEqual(['ServerSideApply=true'])
   })
 
@@ -89,9 +63,7 @@ describe('buildSyncBody', () => {
 
 describe('parseResources', () => {
   it('parses group:kind:name triples', () => {
-    expect(parseResources('apps:Deployment:web')).toEqual([
-      { group: 'apps', kind: 'Deployment', name: 'web' }
-    ])
+    expect(parseResources('apps:Deployment:web')).toEqual([{ group: 'apps', kind: 'Deployment', name: 'web' }])
   })
 
   it('treats a kind:name pair as a core (groupless) resource', () => {
@@ -124,15 +96,11 @@ describe('consolidateSyncOptions', () => {
   })
 
   it('drops exact duplicates', () => {
-    expect(
-      consolidateSyncOptions(['Replace=true', 'Replace=true'])
-    ).toEqual(['Replace=true'])
+    expect(consolidateSyncOptions(['Replace=true', 'Replace=true'])).toEqual(['Replace=true'])
   })
 
   it('keeps the last value when a key conflicts', () => {
-    expect(
-      consolidateSyncOptions(['Validate=true', 'Validate=false'])
-    ).toEqual(['Validate=false'])
+    expect(consolidateSyncOptions(['Validate=true', 'Validate=false'])).toEqual(['Validate=false'])
   })
 
   it('handles bare (valueless) options', () => {
@@ -149,9 +117,7 @@ describe('warnUnknownSyncOptions', () => {
   it('warns once per unrecognised key', () => {
     warnUnknownSyncOptions(['ServerSideAply=true'])
     expect(core.warning).toHaveBeenCalledTimes(1)
-    expect(core.warning).toHaveBeenCalledWith(
-      expect.stringContaining('ServerSideAply')
-    )
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('ServerSideAply'))
   })
 
   it('does not warn on flag-derived options via buildSyncBody', () => {

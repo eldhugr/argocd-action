@@ -1,12 +1,9 @@
 /**
- * The read-back retry in `setParameters`.
- *
- * `PUT /spec` has no optimistic concurrency, so the only way to know the write
- * landed is to read it back - but ArgoCD serves `Get` from an informer cache,
- * and a read issued immediately after our own PUT can still show the pre-write
- * spec. With no delay between attempts all three fired inside a few hundred
- * milliseconds, saw the same lagging snapshot, and failed the deploy blaming a
- * concurrent writer that was not there.
+ * The read-back retry in `setParameters`. `PUT /spec` has no optimistic concurrency, so the only way to know the
+ * write landed is to read it back - but ArgoCD serves `Get` from an informer cache, and a read issued immediately
+ * after our own PUT can still show the pre-write spec. With no delay between attempts all three fired inside a few
+ * hundred milliseconds, saw the same lagging snapshot, and failed the deploy blaming a concurrent writer that was
+ * not there.
  */
 import { jest, describe, expect, it, beforeEach } from '@jest/globals'
 import * as core from '../__fixtures__/core.js'
@@ -18,12 +15,10 @@ const { MAX_SPEC_ATTEMPTS, setParameters } = await import('../src/commands/set.j
 const PARAMS = 'comments.release.refName=main'
 
 /**
- * A client that accepts every write but whose *read-back* - the GET issued right
- * after a PUT - still shows the pre-write spec, `staleReads` times, before the
- * informer catches up. Only that read lags: a read after the backoff sees the
- * write, which is exactly what makes waiting the difference between recovering
- * and failing. Records the wall-clock time of every getApp so the gaps between
- * attempts can be measured.
+ * A client that accepts every write but whose *read-back* - the GET right after a PUT - still shows the pre-write
+ * spec, `staleReads` times, before the informer catches up. Only that read lags: a read after the backoff sees the
+ * write, which is what makes waiting the difference between recovering and failing. Records the wall-clock time of
+ * every getApp so the gaps between attempts can be measured.
  */
 function laggingClient(staleReads) {
   const empty = () => ({ spec: { source: { helm: { parameters: [] } } } })
@@ -86,7 +81,7 @@ describe('setParameters read-back retry', () => {
     await setParameters(client, 'app', { parameters: PARAMS, retryBaseMs: 40, log: () => {} })
 
     expect(client.puts).toBe(3)
-    const [, first, , second] = gaps(client.gets)
+    const [, first,, second] = gaps(client.gets)
     expect(first).toBeGreaterThanOrEqual(35)
     expect(second).toBeGreaterThan(first)
   })

@@ -116,10 +116,7 @@ describe('ArgoClient request resilience', () => {
     globalThis.fetch = jest.fn(async () => resp(403, { message: 'permission denied' }))
     // 403 is what ArgoCD returns for a missing app (and a real RBAC denial); the
     // caller distinguishes by `status` rather than parsing the message.
-    await expect(client().getApp('missing')).rejects.toMatchObject({
-      name: 'ArgoApiError',
-      status: 403
-    })
+    await expect(client().getApp('missing')).rejects.toMatchObject({ name: 'ArgoApiError', status: 403 })
     expect(globalThis.fetch).toHaveBeenCalledTimes(1)
   })
 

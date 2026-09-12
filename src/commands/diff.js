@@ -10,12 +10,11 @@ const REFRESH_ANNOTATION = 'argocd.argoproj.io/refresh'
 export const REFRESH_TIMEOUT_MS = 60000
 
 /**
- * Trigger a refresh and wait until the controller has cleared the refresh
- * annotation, so managed-resources reflects the freshly reconciled state.
+ * Trigger a refresh and wait until the controller has cleared the refresh annotation, so managed-resources reflects
+ * the freshly reconciled state.
  *
- * @returns {Promise<boolean>} whether the refresh actually completed. A `false`
- *   means the diff that follows is computed against *stale* state, which the
- *   caller must not read as authoritative - see computeDiff.
+ * @returns {Promise<boolean>} whether the refresh actually completed. `false` means the diff that follows is computed
+ *   against *stale* state, which the caller must not read as authoritative - see computeDiff.
  */
 async function refreshAndWait(client, app, refresh, { timeoutMs = REFRESH_TIMEOUT_MS, intervalMs = 2000 } = {}) {
   await client.getApp(app, { refresh })
@@ -30,15 +29,12 @@ async function refreshAndWait(client, app, refresh, { timeoutMs = REFRESH_TIMEOU
 }
 
 /**
- * Refresh (optionally) and compute the live-vs-target diff for an application.
- * Reusable op shared by the `diff` and `deploy` commands.
+ * Refresh (optionally) and compute the live-vs-target diff. Reusable op shared by the `diff` and `deploy` commands.
  *
- * `refreshed` reports whether the target state the diff is based on is current.
- * It is `false` only when a requested refresh did not finish in time, and it
- * matters most when the diff comes back *empty*: "no diff" computed against
- * stale state is indistinguishable from "nothing to do", and in `deploy` that
- * is the difference between syncing the new image and silently not deploying
- * at all. Callers that branch on `hasDiff` must check it.
+ * `refreshed` reports whether the target state the diff is based on is current. It is `false` only when a requested
+ * refresh did not finish in time, and matters most when the diff comes back *empty*: "no diff" against stale state is
+ * indistinguishable from "nothing to do", which in `deploy` is the difference between syncing the new image and
+ * silently not deploying at all. Callers that branch on `hasDiff` must check it.
  *
  * @returns {Promise<{hasDiff: boolean, resources: object[], refreshed: boolean}>}
  */
@@ -59,9 +55,8 @@ export async function computeDiff(client, app, { refresh = 'normal', refreshTime
 }
 
 /**
- * Emit a human-readable summary of a computeDiff() result to the job log. By
- * default each changed field is listed as `type: path`; with `unified: true`
- * the old/new values are shown as `-`/`+` lines (Secret values masked).
+ * Emit a computeDiff() result to the job log. Each changed field is listed as `type: path`; with `unified: true` the
+ * old/new values are shown as `-`/`+` lines, Secret values masked.
  */
 export function logDiff(app, { hasDiff, resources }, { log = core.info, unified = false } = {}) {
   const changed = resources.filter((r) => r.changed)

@@ -1,17 +1,8 @@
 /**
- * Integration tests for the action entrypoint. `@actions/core` is mocked with
- * the shared fixture, and an in-process HTTP server stands in for the ArgoCD
- * REST API so `run()` can be exercised end to end without a real cluster.
+ * Integration tests for the action entrypoint. `@actions/core` is mocked with the shared fixture, and an in-process
+ * HTTP server stands in for the ArgoCD REST API so `run()` can be exercised end to end without a real cluster.
  */
-import {
-  jest,
-  describe,
-  it,
-  expect,
-  beforeAll,
-  afterAll,
-  beforeEach
-} from '@jest/globals'
+import { jest, describe, it, expect, beforeAll, afterAll, beforeEach } from '@jest/globals'
 import http from 'node:http'
 import * as core from '../__fixtures__/core.js'
 
@@ -79,9 +70,8 @@ const helmApp = (name) => ({
 })
 
 /**
- * The same app with a legitimately OutOfSync HPA: the app-level sync status is
- * OutOfSync while the Deployment/Service themselves are Synced and Healthy. An
- * unscoped wait for Synced would never finish on it.
+ * The same app with a legitimately OutOfSync HPA: the app-level sync status is OutOfSync while the
+ * Deployment/Service themselves are Synced and Healthy. An unscoped wait for Synced would never finish on it.
  */
 const driftedApp = (name) => {
   const a = helmApp(name)
@@ -112,10 +102,7 @@ beforeAll(async () => {
 
       // Dex OIDC token-exchange endpoint.
       if (req.method === 'POST' && pathname === '/api/dex/token') {
-        interactions.dexExchanges.push({
-          auth: req.headers.authorization,
-          body
-        })
+        interactions.dexExchanges.push({ auth: req.headers.authorization, body })
         return send({ access_token: 'oidc-exchanged-token' })
       }
 
@@ -126,9 +113,7 @@ beforeAll(async () => {
         // on every endpoint for that app, so the first ArgoCD call fails.
         if (appStatus[name]) {
           res.writeHead(appStatus[name], { 'Content-Type': 'application/json' })
-          return res.end(
-            JSON.stringify({ message: appStatus[name] === 404 ? 'not found' : 'permission denied' })
-          )
+          return res.end(JSON.stringify({ message: appStatus[name] === 404 ? 'not found' : 'permission denied' }))
         }
         // A write is visible to later reads, as it is on a real server -
         // without that, nothing can test a read-after-write.
@@ -178,14 +163,7 @@ afterAll(async () => {
 })
 
 beforeEach(() => {
-  interactions = {
-    puts: [],
-    syncs: [],
-    restarts: [],
-    rollbacks: [],
-    terminations: [],
-    dexExchanges: []
-  }
+  interactions = { puts: [], syncs: [], restarts: [], rollbacks: [], terminations: [], dexExchanges: [] }
   appResponse = helmApp
   managedResponse = { items: [] }
   appStatus = {}
@@ -234,20 +212,11 @@ function setInputs(map) {
   core.getInput.mockImplementation((name) => map[name] ?? '')
 }
 
-const baseInputs = (extra) => ({
-  application: APP,
-  server: baseUrl,
-  'auth-token': 'faketoken',
-  ...extra
-})
+const baseInputs = (extra) => ({ application: APP, server: baseUrl, 'auth-token': 'faketoken', ...extra })
 
 const sameItems = () => {
   const same = JSON.stringify({ spec: { replicas: 1 } })
-  return {
-    items: [
-      { kind: 'A', name: '1', normalizedLiveState: same, predictedLiveState: same }
-    ]
-  }
+  return { items: [{ kind: 'A', name: '1', normalizedLiveState: same, predictedLiveState: same }] }
 }
 
 const diffItems = () => ({
@@ -298,31 +267,18 @@ describe('set', () => {
 
     expect(core.setFailed).not.toHaveBeenCalled()
     const params = interactions.puts[0].spec.source.helm.parameters
-    expect(params).toContainEqual({
-      name: 'comments.release.refName',
-      value: 'main'
-    })
-    expect(params).toContainEqual({
-      name: 'comments.release.commitSHA',
-      value: 'deadbeef'
-    })
+    expect(params).toContainEqual({ name: 'comments.release.refName', value: 'main' })
+    expect(params).toContainEqual({ name: 'comments.release.commitSHA', value: 'deadbeef' })
   })
 
   it('removes parameters named in unset-parameters', async () => {
-    setInputs(
-      baseInputs({
-        command: 'set',
-        'unset-parameters': 'comments.release.refName'
-      })
-    )
+    setInputs(baseInputs({ command: 'set', 'unset-parameters': 'comments.release.refName' }))
 
     await run()
 
     expect(core.setFailed).not.toHaveBeenCalled()
     const params = interactions.puts[0].spec.source.helm.parameters
-    expect(params).not.toContainEqual(
-      expect.objectContaining({ name: 'comments.release.refName' })
-    )
+    expect(params).not.toContainEqual(expect.objectContaining({ name: 'comments.release.refName' }))
   })
 
   it('sets kustomize images via PUT spec, replacing an existing override by image name', async () => {
@@ -330,27 +286,18 @@ describe('set', () => {
       metadata: { name, annotations: {} },
       spec: { source: { repoURL: 'x', kustomize: { images: ['nginx=nginx:1.20'] } } }
     })
-    setInputs(
-      baseInputs({
-        command: 'set',
-        'kustomize-images': 'nginx=nginx:1.21\nbusybox=busybox:1.36'
-      })
-    )
+    setInputs(baseInputs({ command: 'set', 'kustomize-images': 'nginx=nginx:1.21\nbusybox=busybox:1.36' }))
 
     await run()
 
     expect(core.setFailed).not.toHaveBeenCalled()
-    expect(interactions.puts[0].spec.source.kustomize.images).toEqual([
-      'nginx=nginx:1.21',
-      'busybox=busybox:1.36'
-    ])
+    expect(interactions.puts[0].spec.source.kustomize.images).toEqual(['nginx=nginx:1.21', 'busybox=busybox:1.36'])
   })
 })
 
 /**
- * `deploy`'s step 1 is `set`, but it forwarded only `parameters` - so a deploy
- * given `kustomize-images` (the natural way to ship a Kustomize app) wrote no
- * spec at all and went on to sync the unchanged one.
+ * `deploy`'s step 1 is `set`, but it forwarded only `parameters` - so a deploy given `kustomize-images` (the natural
+ * way to ship a Kustomize app) wrote no spec at all and went on to sync the unchanged one.
  */
 describe('deploy applies the same spec inputs as set', () => {
   it('applies kustomize-images before diffing and syncing', async () => {
@@ -415,9 +362,7 @@ describe('diff', () => {
   })
 
   it('fails the step when fail-on-diff is set and a diff exists', async () => {
-    setInputs(
-      baseInputs({ command: 'diff', refresh: 'false', 'fail-on-diff': 'true' })
-    )
+    setInputs(baseInputs({ command: 'diff', refresh: 'false', 'fail-on-diff': 'true' }))
 
     await run()
 
@@ -490,7 +435,12 @@ describe('wait', () => {
   it('scopes a standalone wait to `resources`', async () => {
     appResponse = driftedApp
     setInputs(
-      baseInputs({ command: 'wait', timeout: '30', refresh: 'false', resources: 'apps:Deployment:comments, :Service:comments' })
+      baseInputs({
+        command: 'wait',
+        timeout: '30',
+        refresh: 'false',
+        resources: 'apps:Deployment:comments, :Service:comments'
+      })
     )
 
     await run()
@@ -531,10 +481,7 @@ describe('wait', () => {
   })
 })
 
-/**
- * A failing step is the one whose summary gets read, and `sync`/`rollback` used
- * to write none at all - only `wait` and `deploy` did.
- */
+/** A failing step is the one whose summary gets read, and `sync`/`rollback` wrote none - only `wait`/`deploy` did. */
 describe('failure step summaries', () => {
   const summaryText = () => core.summary.addRaw.mock.calls.map((c) => c[0]).join('\n')
 
@@ -593,13 +540,11 @@ describe('failure step summaries', () => {
 })
 
 /**
- * `timeout` is read by the command and again by readRolloutFailureOptions; a
- * malformed value warned once per parse, unnamed, so one mistake produced two
- * copies of "Ignoring input value" with no clue which input was meant.
+ * `timeout` is read by the command and again by readRolloutFailureOptions; a malformed value warned once per parse,
+ * unnamed, so one mistake produced two copies of "Ignoring input value" with no clue which input was meant.
  */
 describe('malformed timeout', () => {
-  const parseWarnings = () =>
-    core.warning.mock.calls.map(([m]) => m).filter((m) => /Ignoring/.test(m))
+  const parseWarnings = () => core.warning.mock.calls.map(([m]) => m).filter((m) => /Ignoring/.test(m))
 
   it('warns once, naming the input', async () => {
     setInputs(baseInputs({ command: 'wait', timeout: '10m', refresh: 'false' }))
@@ -660,9 +605,7 @@ describe('deploy (single app)', () => {
   it('scopes the post-restart wait to the restarted workloads, ignoring an unrelated OutOfSync resource', async () => {
     appResponse = driftedApp
     managedResponse = sameItems()
-    setInputs(
-      baseInputs({ command: 'deploy', refresh: 'false', timeout: '30', restart: 'Deployment' })
-    )
+    setInputs(baseInputs({ command: 'deploy', refresh: 'false', timeout: '30', restart: 'Deployment' }))
 
     await run()
 
@@ -735,17 +678,13 @@ describe('deploy (single app)', () => {
     expect(core.setFailed).not.toHaveBeenCalled()
     expect(interactions.syncs).toHaveLength(0)
     expect(interactions.restarts).toHaveLength(0)
-    const results = JSON.parse(
-      core.setOutput.mock.calls.find((c) => c[0] === 'results')[1]
-    )
+    const results = JSON.parse(core.setOutput.mock.calls.find((c) => c[0] === 'results')[1])
     expect(results[0].action).toBe('none')
   })
 
   it('syncs when there is a rendered diff', async () => {
     managedResponse = diffItems()
-    setInputs(
-      baseInputs({ command: 'deploy', refresh: 'false', timeout: '30' })
-    )
+    setInputs(baseInputs({ command: 'deploy', refresh: 'false', timeout: '30' }))
 
     await run()
 
@@ -760,17 +699,13 @@ describe('deploy (single app)', () => {
     expect(summary).toContain('`app:old` → `app:new`')
 
     // The transition data stays out of the results output.
-    const results = JSON.parse(
-      core.setOutput.mock.calls.find((c) => c[0] === 'results')[1]
-    )
+    const results = JSON.parse(core.setOutput.mock.calls.find((c) => c[0] === 'results')[1])
     expect(results[0].imageChanges).toBeUndefined()
   })
 
   it('honors unified-diff in the per-app job log', async () => {
     managedResponse = diffItems()
-    setInputs(
-      baseInputs({ command: 'deploy', refresh: 'false', timeout: '30', 'unified-diff': 'true' })
-    )
+    setInputs(baseInputs({ command: 'deploy', refresh: 'false', timeout: '30', 'unified-diff': 'true' }))
 
     await run()
 
@@ -781,9 +716,7 @@ describe('deploy (single app)', () => {
 
   it('adds a collapsible unified diff to the deploy summary, kept out of the results output', async () => {
     managedResponse = diffItems()
-    setInputs(
-      baseInputs({ command: 'deploy', refresh: 'false', timeout: '30', 'unified-diff': 'true' })
-    )
+    setInputs(baseInputs({ command: 'deploy', refresh: 'false', timeout: '30', 'unified-diff': 'true' }))
 
     await run()
 
@@ -794,9 +727,7 @@ describe('deploy (single app)', () => {
     expect(summary).toContain('+ spec.image: app:new')
 
     // The (potentially large) diff text must not leak into the `results` output.
-    const results = JSON.parse(
-      core.setOutput.mock.calls.find((c) => c[0] === 'results')[1]
-    )
+    const results = JSON.parse(core.setOutput.mock.calls.find((c) => c[0] === 'results')[1])
     expect(results[0].diff).toBe(true)
     expect(results[0].diffText).toBeUndefined()
   })
@@ -832,9 +763,7 @@ describe('deploy (multiple apps)', () => {
     const restartedApps = interactions.restarts.map((r) => r.name).sort()
     expect(restartedApps).toEqual(['app.dev.comments', 'app.stage.comments'])
 
-    const results = JSON.parse(
-      core.setOutput.mock.calls.find((c) => c[0] === 'results')[1]
-    )
+    const results = JSON.parse(core.setOutput.mock.calls.find((c) => c[0] === 'results')[1])
     expect(results).toHaveLength(2)
     expect(results.every((r) => !r.error)).toBe(true)
   })
@@ -885,9 +814,7 @@ describe('deploy (failure handling)', () => {
 
     expect(core.setFailed).toHaveBeenCalled()
     expect(core.setOutput).toHaveBeenCalledWith('outcome', 'partial')
-    const summary = JSON.parse(
-      core.setOutput.mock.calls.find((c) => c[0] === 'summary')[1]
-    )
+    const summary = JSON.parse(core.setOutput.mock.calls.find((c) => c[0] === 'summary')[1])
     expect(summary.failed).toEqual(['app.dev.comments'])
   })
 
@@ -909,9 +836,7 @@ describe('deploy (failure handling)', () => {
     expect(core.warning).toHaveBeenCalled()
     expect(core.setOutput).toHaveBeenCalledWith('outcome', 'partial')
 
-    const results = JSON.parse(
-      core.setOutput.mock.calls.find((c) => c[0] === 'results')[1]
-    )
+    const results = JSON.parse(core.setOutput.mock.calls.find((c) => c[0] === 'results')[1])
     const bad = results.find((r) => r.app === 'app.dev.comments')
     const good = results.find((r) => r.app === 'app.stage.comments')
     expect(good.error).toBeUndefined()
@@ -938,9 +863,7 @@ describe('deploy (failure handling)', () => {
     await run()
 
     expect(core.setFailed).not.toHaveBeenCalled()
-    const results = JSON.parse(
-      core.setOutput.mock.calls.find((c) => c[0] === 'results')[1]
-    )
+    const results = JSON.parse(core.setOutput.mock.calls.find((c) => c[0] === 'results')[1])
     // The good app after the failing one is still attempted (no early break).
     expect(results.map((r) => r.app)).toEqual(['app.bad', 'app.good'])
     expect(results.find((r) => r.app === 'app.bad').error).toMatch(/boom/)
@@ -965,9 +888,7 @@ describe('deploy (failure handling)', () => {
     expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/ignore-missing/))
     // The outcome stays honest - the app was not deployed - the job just isn't failed.
     expect(core.setOutput).toHaveBeenCalledWith('outcome', 'partial')
-    const summary = JSON.parse(
-      core.setOutput.mock.calls.find((c) => c[0] === 'summary')[1]
-    )
+    const summary = JSON.parse(core.setOutput.mock.calls.find((c) => c[0] === 'summary')[1])
     expect(summary.forbidden).toEqual(['app.gone'])
   })
 
@@ -1011,9 +932,7 @@ describe('deploy (status classification + summary)', () => {
     expect(core.setFailed).not.toHaveBeenCalled()
     expect(core.setOutput).toHaveBeenCalledWith('outcome', 'partial')
 
-    const results = JSON.parse(
-      core.setOutput.mock.calls.find((c) => c[0] === 'results')[1]
-    )
+    const results = JSON.parse(core.setOutput.mock.calls.find((c) => c[0] === 'results')[1])
     const byApp = Object.fromEntries(results.map((r) => [r.app, r]))
     expect(byApp['app.ok'].status).toBe('unchanged')
     expect(byApp['app.gone']).toMatchObject({ status: 'missing' })
@@ -1021,9 +940,7 @@ describe('deploy (status classification + summary)', () => {
     expect(byApp['app.denied']).toMatchObject({ status: 'forbidden' })
     expect(byApp['app.denied'].error).toMatch(/permission denied/)
 
-    const summary = JSON.parse(
-      core.setOutput.mock.calls.find((c) => c[0] === 'summary')[1]
-    )
+    const summary = JSON.parse(core.setOutput.mock.calls.find((c) => c[0] === 'summary')[1])
     expect(summary).toEqual({
       updated: [],
       restarted: [],
@@ -1041,9 +958,7 @@ describe('deploy (status classification + summary)', () => {
     await run()
 
     expect(core.setFailed).not.toHaveBeenCalled()
-    const summary = JSON.parse(
-      core.setOutput.mock.calls.find((c) => c[0] === 'summary')[1]
-    )
+    const summary = JSON.parse(core.setOutput.mock.calls.find((c) => c[0] === 'summary')[1])
     expect(summary.updated).toEqual([APP])
     expect(summary.missing).toEqual([])
     expect(summary.forbidden).toEqual([])
@@ -1076,9 +991,7 @@ describe('sync', () => {
   })
 
   it('does not wait for a dry-run sync', async () => {
-    setInputs(
-      baseInputs({ command: 'sync', 'dry-run': 'true', timeout: '30' })
-    )
+    setInputs(baseInputs({ command: 'sync', 'dry-run': 'true', timeout: '30' }))
 
     await run()
 
@@ -1129,9 +1042,7 @@ describe('sync', () => {
 
   it('scopes the wait after a selective sync to the same resources', async () => {
     appResponse = driftedApp
-    setInputs(
-      baseInputs({ command: 'sync', refresh: 'false', timeout: '30', resources: 'apps:Deployment:comments' })
-    )
+    setInputs(baseInputs({ command: 'sync', refresh: 'false', timeout: '30', resources: 'apps:Deployment:comments' }))
 
     await run()
 
@@ -1153,10 +1064,7 @@ describe('get', () => {
     expect(core.setOutput).toHaveBeenCalledWith('sync-status', 'Synced')
     expect(core.setOutput).toHaveBeenCalledWith('health-status', 'Healthy')
     expect(core.setOutput).toHaveBeenCalledWith('revision', 'abc123')
-    expect(core.setOutput).toHaveBeenCalledWith(
-      'images',
-      JSON.stringify(['registry/comments:abc123'])
-    )
+    expect(core.setOutput).toHaveBeenCalledWith('images', JSON.stringify(['registry/comments:abc123']))
   })
 })
 
@@ -1204,9 +1112,7 @@ describe('rollback', () => {
   })
 
   it('rolls back to an explicit history id', async () => {
-    setInputs(
-      baseInputs({ command: 'rollback', 'rollback-id': '2', timeout: '30' })
-    )
+    setInputs(baseInputs({ command: 'rollback', 'rollback-id': '2', timeout: '30' }))
 
     await run()
 
@@ -1222,9 +1128,7 @@ describe('history', () => {
     await run()
 
     expect(core.setFailed).not.toHaveBeenCalled()
-    const history = JSON.parse(
-      core.setOutput.mock.calls.find((c) => c[0] === 'history')[1]
-    )
+    const history = JSON.parse(core.setOutput.mock.calls.find((c) => c[0] === 'history')[1])
     expect(history).toHaveLength(2)
     expect(history[1]).toMatchObject({ id: 2, revision: 'abc123' })
   })
@@ -1257,13 +1161,7 @@ describe('auth (oidc)', () => {
   })
 
   it('exchanges a GitHub ID token at the Dex endpoint and uses the result', async () => {
-    setInputs({
-      command: 'get',
-      application: APP,
-      server: baseUrl,
-      'auth-method': 'oidc',
-      refresh: 'false'
-    })
+    setInputs({ command: 'get', application: APP, server: baseUrl, 'auth-method': 'oidc', refresh: 'false' })
 
     await run()
 
@@ -1276,9 +1174,7 @@ describe('auth (oidc)', () => {
     const exchange = interactions.dexExchanges[0]
     expect(exchange.body).toContain('subject_token=gh-id-token')
     expect(exchange.body).toContain('connector_id=github-actions')
-    expect(exchange.body).toContain(
-      'grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange'
-    )
+    expect(exchange.body).toContain('grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange')
     // `argo-cd-cli:` base64-encoded.
     expect(exchange.auth).toBe(`Basic ${Buffer.from('argo-cd-cli:').toString('base64')}`)
     // The command ran with the exchanged token.
@@ -1321,8 +1217,6 @@ describe('dispatch', () => {
 
     await run()
 
-    expect(core.setFailed).toHaveBeenCalledWith(
-      expect.stringMatching(/Unknown command/)
-    )
+    expect(core.setFailed).toHaveBeenCalledWith(expect.stringMatching(/Unknown command/))
   })
 })

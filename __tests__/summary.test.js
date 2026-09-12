@@ -13,10 +13,7 @@ describe('appLink', () => {
   })
 
   it('adds a namespace segment only when appNamespace is set', () => {
-    const out = appLink('comments', {
-      baseUrl: 'https://argo.example',
-      appNamespace: 'team-a'
-    })
+    const out = appLink('comments', { baseUrl: 'https://argo.example', appNamespace: 'team-a' })
     expect(out).toContain('(https://argo.example/applications/team-a/comments)')
   })
 

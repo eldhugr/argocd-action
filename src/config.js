@@ -1,9 +1,6 @@
 import * as core from '@actions/core'
 
-/**
- * Resolve a value from an action input first, then a list of environment
- * variables. Returns '' when nothing is set.
- */
+/** Resolve a value from an action input first, then a list of env vars. Returns '' when nothing is set. */
 function fromInputOrEnv(inputName, envNames = []) {
   const input = core.getInput(inputName)
   if (input) return input
@@ -19,16 +16,13 @@ function parseBool(value, fallback = false) {
 }
 
 /**
- * Parse a positive number from an input, falling back when the value is empty
- * or not a finite positive number. Guards against `Number('10m') === NaN`
- * silently producing a `NaN` deadline that never fires.
+ * Parse a positive number from an input, falling back when it is empty or not finite and positive. Guards against
+ * `Number('10m') === NaN` silently producing a `NaN` deadline that never fires.
  *
- * A non-empty value that does not parse is warned about rather than swallowed:
- * `timeout: '10m'` and `degraded-grace: '90s'` are easy to write and, left
- * silent, look exactly like the default having been chosen deliberately.
+ * A non-empty value that does not parse is warned about rather than swallowed: `timeout: '10m'` is easy to write and,
+ * left silent, looks exactly like the default having been chosen deliberately.
  *
- * `allowZero` admits 0 for inputs where "off"/"immediately" is a real setting
- * (`degraded-grace`) rather than a mistake to be corrected to the default.
+ * `allowZero` admits 0 where "off"/"immediately" is a real setting (`degraded-grace`) rather than a mistake.
  */
 function parseNumber(value, fallback, { allowZero = false, name = '' } = {}) {
   const raw = String(value ?? '').trim()
@@ -43,10 +37,7 @@ function parseNumber(value, fallback, { allowZero = false, name = '' } = {}) {
   return fallback
 }
 
-/**
- * Normalize a server host into a base URL. Accepts "argocd.example.com",
- * "https://argocd.example.com", "argocd.example.com:443", etc.
- */
+/** Normalize a server host into a base URL. Accepts "argocd.example.com", "https://argocd.example.com:443", etc. */
 export function normalizeBaseUrl(server) {
   if (!server) return ''
   let s = server.trim()
@@ -57,15 +48,13 @@ export function normalizeBaseUrl(server) {
 }
 
 /**
- * Build the connection config shared by every command. Inputs win over the
- * standard ARGOCD_* environment variables that the argocd CLI also reads.
+ * Build the connection config shared by every command. Inputs win over the standard ARGOCD_* environment variables
+ * that the argocd CLI also reads.
  */
 export function resolveConfig() {
   const server = fromInputOrEnv('server', ['ARGOCD_SERVER'])
   if (!server) {
-    throw new Error(
-      'No ArgoCD server configured. Set the `server` input or the ARGOCD_SERVER env var.'
-    )
+    throw new Error('No ArgoCD server configured. Set the `server` input or the ARGOCD_SERVER env var.')
   }
 
   const baseUrl = normalizeBaseUrl(server)
@@ -100,18 +89,15 @@ export function resolveConfig() {
 }
 
 /**
- * Decide which authentication flow to use. An explicit `auth-method` input wins;
- * otherwise it is inferred from the credentials that are present, preferring a
- * static token, then username/password, then OIDC when GitHub's ID-token
- * endpoint is available to the workflow.
+ * Decide which authentication flow to use. An explicit `auth-method` wins; otherwise it is inferred from the
+ * credentials present, preferring a static token, then username/password, then OIDC when GitHub's ID-token endpoint
+ * is available to the workflow.
  */
 function resolveAuthMethod({ token, username, password }) {
   const explicit = core.getInput('auth-method').trim().toLowerCase()
   if (explicit) {
     if (!['token', 'password', 'oidc'].includes(explicit)) {
-      throw new Error(
-        `Invalid auth-method "${explicit}". Expected one of: token, password, oidc.`
-      )
+      throw new Error(`Invalid auth-method "${explicit}". Expected one of: token, password, oidc.`)
     }
     if (explicit === 'token' && !token) {
       throw new Error('auth-method is `token` but no `auth-token`/$ARGOCD_AUTH_TOKEN was provided.')
@@ -132,7 +118,8 @@ function resolveAuthMethod({ token, username, password }) {
   if (process.env.ACTIONS_ID_TOKEN_REQUEST_URL) return 'oidc'
 
   throw new Error(
-    'No ArgoCD credentials configured. Provide `auth-token` (or $ARGOCD_AUTH_TOKEN), `username`/`password` (or $ARGOCD_USERNAME/$ARGOCD_PASSWORD), or run with `permissions: id-token: write` for OIDC.'
+    'No ArgoCD credentials configured. Provide `auth-token` (or $ARGOCD_AUTH_TOKEN), `username`/`password` (or ' +
+      '$ARGOCD_USERNAME/$ARGOCD_PASSWORD), or run with `permissions: id-token: write` for OIDC.'
   )
 }
 

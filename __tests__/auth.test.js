@@ -1,8 +1,7 @@
 /**
- * Password (session) login, and the retry treatment the two authentication
- * POSTs get. Both were uncovered: `ArgoClient.login` is a documented auth
- * method with no test at all, and the POSTs are the first request of every run,
- * so a cold ingress meets them before anything else.
+ * Password (session) login, and the retry treatment the two authentication POSTs get. Both were uncovered:
+ * `ArgoClient.login` is a documented auth method with no test at all, and the POSTs are the first request of every
+ * run, so a cold ingress meets them before anything else.
  */
 import { jest, describe, it, expect, afterAll, beforeEach } from '@jest/globals'
 import * as core from '../__fixtures__/core.js'

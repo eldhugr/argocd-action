@@ -9,10 +9,9 @@ import { appLink, code, imagesCell, ok, statusCell, table, writeFailureSummary, 
 export { parseResources }
 
 /**
- * Build an ArgoCD ApplicationSyncRequest body from the high-level options.
- * Mirrors the `argocd app sync` flags: --prune, --force, --replace,
- * --server-side, --apply-out-of-sync-only, --sync-option, --strategy,
- * --dry-run, --revision.
+ * Build an ArgoCD ApplicationSyncRequest body from the high-level options. Mirrors the `argocd app sync` flags:
+ * --prune, --force, --replace, --server-side, --apply-out-of-sync-only, --sync-option, --strategy, --dry-run,
+ * --revision.
  */
 export function buildSyncBody({
   prune = false,
@@ -32,9 +31,8 @@ export function buildSyncBody({
   if (revision) body.revision = revision
   if (resources.length > 0) body.resources = resources
 
-  // Boolean conveniences map onto the same string sync options the CLI sends.
-  // They are appended *after* the raw `syncOptions` so that, on a duplicate key,
-  // the explicit flag wins (consolidateSyncOptions keeps the last value per key).
+  // Boolean conveniences map onto the same string sync options the CLI sends, appended *after* the raw
+  // `syncOptions` so the explicit flag wins a duplicate key (consolidateSyncOptions keeps the last value per key).
   const options = [...syncOptions]
   if (replace) options.push('Replace=true')
   if (serverSide) options.push('ServerSideApply=true')
@@ -43,8 +41,8 @@ export function buildSyncBody({
   warnUnknownSyncOptions(consolidated)
   if (consolidated.length > 0) body.syncOptions = { items: consolidated }
 
-  // `force` and an explicit strategy both require a strategy block. ArgoCD
-  // defaults to "apply"; "hook" runs the sync via resource hooks instead.
+  // `force` and an explicit strategy both require a strategy block. ArgoCD defaults to "apply"; "hook" runs the
+  // sync via resource hooks instead.
   if (force || strategy) {
     const kind = strategy === 'hook' ? 'hook' : 'apply'
     body.strategy = { [kind]: force ? { force: true } : {} }
@@ -53,12 +51,10 @@ export function buildSyncBody({
 }
 
 /**
- * Consolidate a `Name=value` sync-option list so the same option can't be sent
- * twice (e.g. `server-side: true` *and* `sync-options: ServerSideApply=true`).
- * Duplicate keys collapse to a single entry keeping the **last** value, so the
- * boolean flags - appended last by buildSyncBody - win over the same option
- * given as a raw string. Exact duplicates are dropped silently; a genuine value
- * conflict for one key is surfaced as a warning. Insertion order is preserved.
+ * Consolidate a `Name=value` list so the same option can't be sent twice (`server-side: true` *and*
+ * `sync-options: ServerSideApply=true`). Duplicate keys collapse to one entry keeping the **last** value, so the
+ * boolean flags - appended last by buildSyncBody - win over the same option given as a raw string. Exact duplicates
+ * are dropped silently; a genuine value conflict is warned about. Insertion order is preserved.
  */
 export function consolidateSyncOptions(options) {
   const byKey = new Map()
@@ -75,10 +71,8 @@ export function consolidateSyncOptions(options) {
 }
 
 /**
- * ArgoCD's recognised sync-option keys (the `Name` in a `Name=value` entry).
- * Used only to warn on a likely typo in the free-form `sync-options` input - the
- * keys the `replace`/`server-side`/`apply-out-of-sync-only` flags emit are
- * included so flag-derived options never trip the check.
+ * ArgoCD's recognised sync-option keys (the `Name` in `Name=value`). Used only to warn on a likely typo in the
+ * free-form `sync-options` input; the keys the boolean flags emit are included so they never trip the check.
  */
 export const KNOWN_SYNC_OPTIONS = new Set([
   'Validate',
@@ -93,10 +87,9 @@ export const KNOWN_SYNC_OPTIONS = new Set([
 ])
 
 /**
- * Warn (don't fail) on sync-option keys ArgoCD doesn't recognise - this recovers
- * some type-safety for the free-form `sync-options` escape hatch by catching
- * typos like `ServerSideAply=true`. It only warns, since ArgoCD may add options
- * this list doesn't know yet.
+ * Warn (don't fail) on sync-option keys ArgoCD doesn't recognise, recovering some type-safety for the free-form
+ * escape hatch by catching typos like `ServerSideAply=true`. Only a warning, since ArgoCD may add options this list
+ * does not know yet.
  */
 export function warnUnknownSyncOptions(options) {
   for (const opt of options) {
@@ -129,13 +122,11 @@ export function readSyncOptions() {
 export async function run(client, app) {
   const body = buildSyncBody(readSyncOptions())
   const timeoutSeconds = readTimeoutSeconds()
-  // Wrapped so a failed sync leaves a summary block too - the POST being
-  // rejected as much as the wait timing out. A step whose summary is empty
-  // exactly when it failed is the one you most wanted it for.
+  // Wrapped so a failed sync leaves a summary block too - the POST being rejected as much as the wait timing out.
+  // A step whose summary is empty exactly when it failed is the one you most wanted it for.
   try {
-    // Snapshot the operation ArgoCD reports before triggering ours, so the wait
-    // can tell a fresh failure from history (waitForApp's priorOperation). A
-    // dry run produces nothing to wait for, so it needs no snapshot.
+    // Snapshot the operation ArgoCD reports before triggering ours, so the wait can tell a fresh failure from
+    // history (waitForApp's priorOperation). A dry run produces nothing to wait for, so it needs no snapshot.
     const priorOperation = body.dryRun ? undefined : (await client.getApp(app)).status?.operationState
     core.info(`Syncing ${app}...`)
     await client.sync(app, body)
@@ -149,9 +140,8 @@ export async function run(client, app) {
       return
     }
 
-    // A selective sync (`resources`) only touches the listed resources, so the
-    // wait is scoped to them as well - like `argocd app sync --resource`, an
-    // unrelated resource that is legitimately OutOfSync must not hold it up.
+    // A selective sync only touches the listed resources, so the wait is scoped to them as well - like
+    // `argocd app sync --resource`, an unrelated resource that is legitimately OutOfSync must not hold it up.
     const status = await waitForApp(client, app, {
       timeoutSeconds,
       forSync: parseBool(core.getInput('wait-for-sync'), true),

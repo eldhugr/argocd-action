@@ -4,11 +4,8 @@ import { readRolloutFailureOptions, readTimeoutSeconds, waitForApp } from './wai
 import { appLink, code, imagesCell, ok, table, writeFailureSummary, writeSummary } from '../summary.js'
 
 /**
- * Resolve which deployment-history id to roll back to. Mirrors
- * `argocd app rollback <app> [ID]`:
- *   - explicit `id`        → that history entry
- *   - explicit `revision`  → the most recent history entry for that revision
- *   - neither              → the previous deployment (second-newest entry)
+ * Resolve which deployment-history id to roll back to. Mirrors `argocd app rollback <app> [ID]`: an explicit `id` is
+ * that entry, an explicit `revision` its most recent entry, neither the previous deployment (second-newest).
  *
  * @param {Array<{id:number,revision:string}>} history `status.history`
  * @returns {number} the history id to roll back to
@@ -47,9 +44,8 @@ export async function run(client, app) {
   const prune = parseBool(core.getInput('prune'), false)
   const timeoutSeconds = readTimeoutSeconds()
 
-  // Wrapped from the history read onwards, so "no deployment history to roll
-  // back to" and a rejected rollback leave a summary block as much as a timed
-  // out wait does.
+  // Wrapped from the history read onwards, so "no deployment history to roll back to" and a rejected rollback leave
+  // a summary block as much as a timed-out wait does.
   try {
     const application = await client.getApp(app)
     const id = resolveRollbackId(application.status?.history, {
@@ -68,9 +64,8 @@ export async function run(client, app) {
       return
     }
 
-    // The application was read before the rollback was triggered, so its
-    // operation state is the pre-action snapshot: only an operation newer than
-    // it - the rollback itself - may fail this wait.
+    // The application was read before the rollback was triggered, so its operation state is the pre-action
+    // snapshot: only an operation newer than it - the rollback itself - may fail this wait.
     const status = await waitForApp(client, app, {
       timeoutSeconds,
       forSync: parseBool(core.getInput('wait-for-sync'), true),
@@ -89,7 +84,15 @@ export async function run(client, app) {
       '',
       table(
         ['Application', 'Result', 'Sync', 'Health', 'Details'],
-        [[appLink(app, client), ok(`Rolled back (#${id})`), status.syncStatus, status.healthStatus, imagesCell(status.images)]]
+        [
+          [
+            appLink(app, client),
+            ok(`Rolled back (#${id})`),
+            status.syncStatus,
+            status.healthStatus,
+            imagesCell(status.images)
+          ]
+        ]
       )
     ])
   } catch (err) {

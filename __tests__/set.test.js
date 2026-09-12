@@ -1,12 +1,15 @@
 import { describe, expect, it } from '@jest/globals'
-import { parseParameters, applyHelmParameters, removeHelmParameters, applyKustomizeImages } from '../src/commands/set.js'
+import {
+  parseParameters,
+  applyHelmParameters,
+  removeHelmParameters,
+  applyKustomizeImages
+} from '../src/commands/set.js'
 import { isSecretName } from '../src/summary.js'
 
 describe('parseParameters', () => {
   it('parses name=value pairs', () => {
-    const out = parseParameters(
-      'comments.release.refName=main\ncomments.release.commitSHA=abc123'
-    )
+    const out = parseParameters('comments.release.refName=main\ncomments.release.commitSHA=abc123')
     expect(out).toEqual([
       { name: 'comments.release.refName', value: 'main' },
       { name: 'comments.release.commitSHA', value: 'abc123' }
@@ -14,15 +17,11 @@ describe('parseParameters', () => {
   })
 
   it('keeps "=" inside values', () => {
-    expect(parseParameters('foo=a=b=c')).toEqual([
-      { name: 'foo', value: 'a=b=c' }
-    ])
+    expect(parseParameters('foo=a=b=c')).toEqual([{ name: 'foo', value: 'a=b=c' }])
   })
 
   it('skips blank lines and comments', () => {
-    expect(parseParameters('\n# comment\nfoo=bar\n')).toEqual([
-      { name: 'foo', value: 'bar' }
-    ])
+    expect(parseParameters('\n# comment\nfoo=bar\n')).toEqual([{ name: 'foo', value: 'bar' }])
   })
 
   it('throws when "=" is missing', () => {
@@ -38,19 +37,9 @@ describe('applyHelmParameters', () => {
   })
 
   it('replaces existing parameters by name', () => {
-    const source = {
-      helm: {
-        parameters: [
-          { name: 'a', value: 'old' },
-          { name: 'b', value: '2' }
-        ]
-      }
-    }
+    const source = { helm: { parameters: [{ name: 'a', value: 'old' }, { name: 'b', value: '2' }] } }
     applyHelmParameters(source, [{ name: 'a', value: 'new' }])
-    expect(source.helm.parameters).toEqual([
-      { name: 'a', value: 'new' },
-      { name: 'b', value: '2' }
-    ])
+    expect(source.helm.parameters).toEqual([{ name: 'a', value: 'new' }, { name: 'b', value: '2' }])
   })
 
   it('is a no-op for empty params and adds no helm block', () => {
@@ -88,7 +77,9 @@ describe('applyKustomizeImages', () => {
 
 describe('removeHelmParameters', () => {
   it('removes parameters by name and leaves the rest in order', () => {
-    const source = { helm: { parameters: [{ name: 'a', value: '1' }, { name: 'b', value: '2' }, { name: 'c', value: '3' }] } }
+    const source = {
+      helm: { parameters: [{ name: 'a', value: '1' }, { name: 'b', value: '2' }, { name: 'c', value: '3' }] }
+    }
     removeHelmParameters(source, ['b'])
     expect(source.helm.parameters).toEqual([{ name: 'a', value: '1' }, { name: 'c', value: '3' }])
   })
@@ -108,7 +99,16 @@ describe('removeHelmParameters', () => {
 
 describe('isSecretName', () => {
   it('flags secret-looking parameter names (separators/case ignored)', () => {
-    for (const name of ['db.password', 'apiKey', 'api-key', 'API_TOKEN', 'tls.key', 'auth.secret', 'oauthToken', 'signingKey']) {
+    for (const name of [
+      'db.password',
+      'apiKey',
+      'api-key',
+      'API_TOKEN',
+      'tls.key',
+      'auth.secret',
+      'oauthToken',
+      'signingKey'
+    ]) {
       expect(isSecretName(name)).toBe(true)
     }
   })

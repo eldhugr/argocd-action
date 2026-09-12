@@ -1,9 +1,7 @@
 /**
- * Structural JSON diff used to reproduce `argocd app diff`'s diff / no-diff
- * decision. We compare the server-computed `normalizedLiveState` (live, with
- * ignoreDifferences and normalizers already applied) against the
- * `predictedLiveState` (target). This mirrors what the CLI renders, without
- * reimplementing ArgoCD's normalization engine - that work happens server-side.
+ * Structural JSON diff reproducing `argocd app diff`'s diff / no-diff decision. We compare the server-computed
+ * `normalizedLiveState` (live, with ignoreDifferences and normalizers already applied) against `predictedLiveState`
+ * (target) - what the CLI renders, without reimplementing ArgoCD's normalization engine, which runs server-side.
  */
 
 import { isSecretName, resourceId } from './util.js'
@@ -13,14 +11,12 @@ function isObject(v) {
 }
 
 /**
- * Walk two JSON values and collect the paths that differ. Returns an array of
- * { path, type, owner } where type is 'added' | 'removed' | 'changed'.
+ * Walk two JSON values and collect the paths that differ, as { path, type, owner } where type is
+ * 'added' | 'removed' | 'changed'.
  *
- * `owner` is the `name` of the nearest enclosing named object, carried down so
- * the renderer can judge a value by what it belongs to rather than by its own
- * key. Kubernetes puts secrets in `{name, value}` pairs - an EnvVar's path ends
- * in the useless `.value` while the telling half, `API_TOKEN`, sits in a
- * sibling field the path cannot see (see renderResourceDiff).
+ * `owner` is the `name` of the nearest enclosing named object, carried down so the renderer can judge a value by what
+ * it belongs to rather than by its own key. Kubernetes puts secrets in `{name, value}` pairs: an EnvVar's path ends in
+ * the useless `.value` while the telling half, `API_TOKEN`, sits in a sibling the path cannot see.
  */
 export function deepDiff(live, target, path = '', acc = [], owner = '') {
   if (live === target) return acc
@@ -37,8 +33,7 @@ export function deepDiff(live, target, path = '', acc = [], owner = '') {
   }
 
   if (isObject(live) && isObject(target)) {
-    // A named object renames the scope for everything beneath it; anything else
-    // inherits the name it sits under.
+    // A named object renames the scope for everything beneath it; anything else inherits the name it sits under.
     const named = typeof live.name === 'string' ? live.name : typeof target.name === 'string' ? target.name : owner
     const keys = new Set([...Object.keys(live), ...Object.keys(target)])
     for (const key of keys) {
@@ -68,13 +63,8 @@ function parseState(state) {
 }
 
 /**
- * Compare a single managed-resource entry from the managed-resources response.
- * Returns { changed, kind, name, namespace, status, paths }.
- *
- *   status: 'added'    -> exists in target only (will be created)
- *           'pruned'   -> exists live only (will be deleted)
- *           'modified' -> exists in both but differs
- *           'same'     -> no difference
+ * Compare one managed-resource entry. Returns { changed, kind, name, namespace, status, paths }, where status is
+ * 'added' (target only, will be created), 'pruned' (live only, will be deleted), 'modified' or 'same'.
  */
 export function diffResource(item) {
   const live = parseState(item.normalizedLiveState ?? item.liveState)
@@ -98,28 +88,18 @@ export function diffResource(item) {
   }
 
   const paths = deepDiff(live, target)
-  return {
-    ...meta,
-    changed: paths.length > 0,
-    status: paths.length > 0 ? 'modified' : 'same',
-    paths
-  }
+  return { ...meta, changed: paths.length > 0, status: paths.length > 0 ? 'modified' : 'same', paths }
 }
 
-/**
- * Diff every item in a managed-resources response.
- * Returns { hasDiff, resources: [diffResource(...)] }.
- */
+/** Diff every item in a managed-resources response. Returns { hasDiff, resources: [diffResource(...)] }. */
 export function diffManagedResources(items = []) {
   const resources = items.map(diffResource)
   return { hasDiff: resources.some((r) => r.changed), resources }
 }
 
 /**
- * Extract container-image changes from diffed resources: changed fields whose
- * path ends in `.image` (the container image on a Deployment/StatefulSet/...).
- * Returns deduped `{ before, after }` string pairs - useful for showing a concise
- * `old → new` transition. Non-string or missing values are skipped.
+ * Container-image changes among diffed resources: changed fields whose path ends in `.image`. Returns deduped
+ * `{ before, after }` pairs for a concise `old → new` transition. Non-string or missing values are skipped.
  */
 export function imageChanges(resources = []) {
   const seen = new Set()
@@ -146,8 +126,7 @@ export function imageChanges(resources = []) {
 const DEFAULT_MAX_FIELDS = 50
 /** Cap a single rendered value so one long field can't dominate the block. */
 const VALUE_CAP = 160
-/** Placeholder for a masked value. Mirrors MASK in summary.js, which cannot be
- * imported here without pulling @actions/core into this otherwise pure module. */
+/** Masked-value placeholder. Mirrors MASK in summary.js, unimportable here without pulling in @actions/core. */
 const SECRET_MASK = '***'
 
 /** Render a JSON value as a single-line string for a diff line. */
@@ -170,12 +149,10 @@ function oneLine(value, cap = VALUE_CAP) {
 }
 
 /**
- * Path segments whose children name a *reference* to a secret rather than a
- * secret: `secretRef.name` is which Secret a workload mounts, `secretKeyRef.key`
- * which key of it. Masking those hides the most review-relevant part of a change
- * - that a workload was repointed from `db-creds-v1` to `db-creds-v2` - while
- * protecting nothing, since the value itself lives in the Secret and never
- * appears in this diff.
+ * Path segments whose children name a *reference* to a secret rather than a secret: `secretRef.name` is which Secret
+ * a workload mounts, `secretKeyRef.key` which key of it. Masking those hides the most review-relevant part of a change
+ * - that a workload moved from `db-creds-v1` to `db-creds-v2` - while protecting nothing, since the value itself lives
+ * in the Secret and never appears in this diff.
  */
 const REFERENCE_PARENTS = new Set([
   'secret',
@@ -196,21 +173,15 @@ function pathSegments(path) {
 }
 
 /**
- * Should this field's value be masked? True for every field of a `Secret`, and
- * for any field whose own path looks like a credential.
+ * Should this field's value be masked? True for every field of a `Secret`, and for any field whose own path looks like
+ * a credential. Kind alone is not enough: the same credential passed to a Deployment as
+ * `env: [{name: API_TOKEN, value: ...}]` is an ordinary field of an ordinary resource, and with `unified-diff` would
+ * otherwise be printed verbatim into the job log and step summary.
  *
- * Resource kind alone is not enough: a `Secret`'s values are masked, but the
- * same credential passed to a Deployment as `env: [{name: API_TOKEN, value:
- * ...}]` is an ordinary field of an ordinary resource, and with `unified-diff`
- * it would otherwise be printed verbatim into the job log and step summary.
- *
- * `owner` (the sibling `name`, carried down by deepDiff) is what catches that,
- * and it is consulted for the `value` half of a `{name, value}` pair and nowhere
- * else - the one case it was introduced for. Applied to every field it judges a
- * resource by its own name instead: `isSecretName` matches "auth" in a leaf, so
- * a Deployment called `oauth-proxy` had its every field masked, image tag and
- * commit SHA included, while the summary's Details cell went on printing the
- * real images from `imageChanges`.
+ * `owner` (the sibling `name`, carried down by deepDiff) is what catches that, and is consulted for the `value` half
+ * of a `{name, value}` pair and nowhere else - the one case it was introduced for. Applied to every field it judges a
+ * resource by its own name instead: isSecretName matches "auth" in a leaf, so a Deployment called `oauth-proxy` had
+ * every field masked, image tag and commit SHA included, while the summary went on printing the real images.
  */
 export function isSecretField({ path = '', owner = '' } = {}) {
   const { leaf, parent } = pathSegments(path)
@@ -220,18 +191,15 @@ export function isSecretField({ path = '', owner = '' } = {}) {
 }
 
 /**
- * Mask credential values *inside* a composite value before it is rendered.
+ * Mask credential values *inside* a composite value before it is rendered. isSecretField judges a field by its own
+ * identity, which works only once the diff has descended to the leaf. A newly *added* EnvVar never gets that far:
+ * deepDiff emits the whole `{name, value}` object as one `added` entry (there is no sibling to read a name from,
+ * because the sibling is inside the value), and a whole `env: [...]` key can arrive the same way. Both used to render
+ * verbatim - so masking held for a credential whose value changed and failed for one that was introduced, the more
+ * common direction.
  *
- * isSecretField judges a field by its own identity, which works only once the
- * diff has descended to the leaf. A newly *added* EnvVar does not get that far:
- * deepDiff emits the whole `{name, value}` object as one `added` entry (there is
- * no sibling field to read a name from, because the sibling is inside the value),
- * and a whole `env: [...]` key can arrive the same way. Both used to render
- * verbatim - so the masking held for a credential whose value changed and failed
- * for one that was introduced, which is the more common direction.
- *
- * Redacting in place rather than masking the entire composite keeps the half
- * that matters for review, which variable was added, and drops only its value.
+ * Redacting in place rather than masking the whole composite keeps the half that matters for review, which variable
+ * was added, and drops only its value.
  */
 function redactValues(value, parentKey = '') {
   if (REFERENCE_PARENTS.has(parentKey)) return value
@@ -248,18 +216,16 @@ function redactValues(value, parentKey = '') {
 }
 
 /**
- * Format one field value for a diff line. The values of `Secret` resources are
- * masked so they never reach the step summary, a PR comment, or the job log.
- * Shared by the unified summary renderer and the `diff` command's job log.
+ * Format one field value for a diff line. `Secret` values are masked so they never reach the step summary, a PR
+ * comment, or the job log. Shared by the unified renderer and the `diff` command's job log.
  */
 export function renderFieldValue(value, { secret = false } = {}) {
   return secret ? SECRET_MASK : oneLine(formatValue(redactValues(value)))
 }
 
 /**
- * Render one resource's changes as unified-diff lines (`-` old / `+` new),
- * headed by a `@@ Kind/namespace/name @@` hunk line. `Secret` values are masked
- * so they never leak into the summary or a PR comment. Returns an array of lines.
+ * Render one resource's changes as unified-diff lines (`-` old / `+` new), headed by a `@@ Kind/namespace/name @@`
+ * hunk line. `Secret` values are masked. Returns an array of lines.
  */
 function renderResourceDiff(r, { maxFields = DEFAULT_MAX_FIELDS } = {}) {
   const id = resourceId(r)
@@ -287,13 +253,9 @@ function renderResourceDiff(r, { maxFields = DEFAULT_MAX_FIELDS } = {}) {
 }
 
 /**
- * Render the changed resources of a computeDiff() result as a single unified
- * diff string (no code fence). Suitable for a ```diff block in the step summary
- * or a PR comment. Unchanged resources are skipped; '' when nothing changed.
+ * Render the changed resources of a computeDiff() result as one unified diff string (no code fence), for a ```diff
+ * block in the step summary or a PR comment. Unchanged resources are skipped; '' when nothing changed.
  */
 export function renderUnifiedDiff(resources = [], { maxFields = DEFAULT_MAX_FIELDS } = {}) {
-  return resources
-    .filter((r) => r.changed)
-    .map((r) => renderResourceDiff(r, { maxFields }).join('\n'))
-    .join('\n')
+  return resources.filter((r) => r.changed).map((r) => renderResourceDiff(r, { maxFields }).join('\n')).join('\n')
 }

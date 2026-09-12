@@ -1,14 +1,13 @@
 import * as core from '@actions/core'
 import { isSecretName } from './util.js'
 
-// Re-exported: it lives in util.js so the pure diff module can use it too.
+/**
+ * Shared helpers for the per-command GitHub step-summary blocks. Every command renders through {@link writeSummary},
+ * so when a job runs several action steps each block is self-contained and separated by a rule.
+ */
 export { isSecretName }
 
-/**
- * Shared helpers for the per-command GitHub step-summary blocks. Every command
- * renders through {@link writeSummary} so that, when a job runs several action
- * steps, each block is self-contained and visually separated by a rule.
- */
+// Re-exported: it lives in util.js so the pure diff module can use it too.
 
 /** One Markdown table cell: strip pipes/newlines and cap the length. */
 export function escapeCell(value) {
@@ -28,27 +27,23 @@ export const ok = (text) => `✓ ${text}`
 export const fail = (text) => `✗ ${text}`
 
 /**
- * Application name as a monospace label, linked to its ArgoCD UI page when the
- * client knows the server. A namespace segment is added only when `appNamespace`
- * is set (apps-in-any-namespace); otherwise the classic `/applications/<name>`
- * URL is used, which the UI resolves for apps in the default namespace - rather
- * than guessing a namespace that may produce a dead link.
+ * Application name as a monospace label, linked to its ArgoCD UI page when the client knows the server. A namespace
+ * segment is added only when `appNamespace` is set (apps-in-any-namespace); otherwise the classic
+ * `/applications/<name>` URL is used, which the UI resolves for default-namespace apps - better than guessing a
+ * namespace and producing a dead link.
  */
 export function appLink(app, client) {
   const label = code(app)
   const baseUrl = client?.baseUrl || ''
   if (!baseUrl) return label
   const ns = client?.appNamespace
-  const path = ns
-    ? `${encodeURIComponent(ns)}/${encodeURIComponent(app)}`
-    : encodeURIComponent(app)
+  const path = ns ? `${encodeURIComponent(ns)}/${encodeURIComponent(app)}` : encodeURIComponent(app)
   return `[${label}](${baseUrl}/applications/${path})`
 }
 
 /**
- * Shorten a full image reference to `basename:tag` (or `basename@sha256:1234567`
- * for digests), dropping the registry/namespace prefix. A registry port colon
- * (e.g. `registry:5000/...`) is not mistaken for the tag separator.
+ * Shorten an image reference to `basename:tag` (or `basename@sha256:1234567` for digests), dropping the registry
+ * prefix. A registry port colon (`registry:5000/...`) is not mistaken for the tag separator.
  */
 export function shortImage(ref) {
   const s = String(ref || '').trim()
@@ -70,10 +65,7 @@ export function shortImage(ref) {
   return name.slice(name.lastIndexOf('/') + 1) + suffix
 }
 
-/**
- * The container image(s) reported running, shortened to `basename:tag`. Shows
- * the first image plus a `(+N)` count when several run; '' when none are known.
- */
+/** The running image(s), shortened; the first plus a `(+N)` count when several run, '' when none are known. */
 export function imagesCell(images) {
   const list = (images || []).map(shortImage).filter(Boolean)
   if (list.length === 0) return ''
@@ -82,11 +74,9 @@ export function imagesCell(images) {
 }
 
 /**
- * A Sync/Health cell for a wait that was scoped to specific resources: the
- * scoped status first (what the wait actually tracked), with the application-
- * wide status in parentheses when the two differ - e.g. `Synced (app OutOfSync)`
- * after a restart on an app whose HPA is legitimately out of sync. With no
- * scope (or agreeing statuses) it is just the application status.
+ * A Sync/Health cell for a wait scoped to specific resources: the scoped status first (what the wait actually
+ * tracked), with the application-wide one in parentheses when they differ - `Synced (app OutOfSync)` after a restart
+ * on an app whose HPA is legitimately out of sync. With no scope, or agreeing statuses, just the app status.
  */
 export function statusCell(appStatus, scopeStatus) {
   const app = appStatus || 'Unknown'
@@ -122,22 +112,19 @@ export function table(headers, rows) {
 }
 
 /**
- * Budget for one summary block. GitHub caps the whole step-summary file at
- * 1MiB and rejects the write once it is exceeded - losing the *entire* summary,
- * not just the overflow. `unified-diff` on a large application can get there on
- * its own, so a block is truncated to fit rather than risking the lot.
+ * Budget for one summary block. GitHub caps the whole step-summary file at 1MiB and rejects the write once it is
+ * exceeded, losing the *entire* summary rather than the overflow. `unified-diff` on a large app can get there alone,
+ * so a block is truncated to fit rather than risking the lot.
  */
 export const MAX_SUMMARY_BYTES = 800 * 1024
 
 /**
- * The step-summary block for a single-application command that failed, in the
- * same five columns the success blocks use so a job summary reads the same way
- * whichever direction the step went. One spelling shared by `wait`, `sync` and
- * `rollback`: the failing run is exactly the one whose summary gets read, and
- * three hand-rolled copies of this table is how one of them ends up missing.
+ * The step-summary block for a single-application command that failed, in the same five columns the success blocks
+ * use. One spelling shared by `wait`, `sync` and `rollback`: the failing run is exactly the one whose summary gets
+ * read, and three hand-rolled copies of this table is how one of them ends up missing.
  *
- * @param {string} title   section heading, e.g. "ArgoCD Sync"
- * @param {object} opts    app, client, headline, Result-column label, reason
+ * @param {string} title section heading, e.g. "ArgoCD Sync"
+ * @param {object} opts  app, client, headline, Result-column label, reason
  */
 export async function writeFailureSummary(title, { app, client, headline, label = 'Failed', reason }) {
   await writeSummary(title, [
@@ -151,14 +138,12 @@ export async function writeFailureSummary(title, { app, client, headline, label 
 }
 
 /**
- * Append a self-contained summary block to the GitHub step summary, followed by
- * a horizontal rule so several action steps in one job stay visually separated.
- * Best-effort: never throws (the step summary is unavailable when run locally),
- * but a failure is reported at debug level rather than vanishing - a summary
- * that silently never appeared is otherwise indistinguishable from one that was
- * never written.
+ * Append a self-contained summary block to the GitHub step summary, followed by a rule so several action steps in one
+ * job stay visually separated. Best-effort: never throws (the step summary is unavailable when run locally), but a
+ * failure is reported at debug level - a summary that silently never appeared is otherwise indistinguishable from one
+ * that was never written.
  *
- * @param {string} title  section heading, e.g. "ArgoCD Deploy"
+ * @param {string} title   section heading, e.g. "ArgoCD Deploy"
  * @param {string[]} lines body lines (headline, tables, notes)
  */
 export async function writeSummary(title, lines) {

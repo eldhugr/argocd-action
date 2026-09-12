@@ -1,7 +1,6 @@
 /**
- * Source selection for multi-source applications - `source-name` and the
- * 1-based `source-position`, and the four ways they can be wrong. Reached
- * through setParameters, since selectSource is private to the module.
+ * Source selection for multi-source applications - `source-name`, the 1-based `source-position`, and the four ways
+ * they can be wrong. Reached through setParameters, since selectSource is private to the module.
  */
 import { jest, describe, it, expect, beforeEach } from '@jest/globals'
 import * as core from '../__fixtures__/core.js'
@@ -59,9 +58,7 @@ describe('multi-source applications', () => {
     const client = clientFor(sourced('chart', 'values'))
     await apply(client, { sourceName: 'values' })
     expect(client.written().sources[0].helm).toBeUndefined()
-    expect(helmOf(client.written().sources[1])).toEqual([
-      { name: 'comments.release.commitSHA', value: 'deadbeef' }
-    ])
+    expect(helmOf(client.written().sources[1])).toEqual([{ name: 'comments.release.commitSHA', value: 'deadbeef' }])
   })
 
   it('applies to the 1-based source-position', async () => {

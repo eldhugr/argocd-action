@@ -1,10 +1,7 @@
 import * as core from '@actions/core'
 import { appLink, code, fmtTime, imagesCell, shortRevision, table, writeSummary } from '../summary.js'
 
-/**
- * Read-only status fetch. Mirrors `argocd app get`: it changes nothing and
- * just exposes the application's current state as outputs.
- */
+/** Read-only status fetch. Mirrors `argocd app get`: changes nothing, just exposes current state as outputs. */
 export async function run(client, app) {
   const refresh = core.getInput('refresh')
   const application = await client.getApp(app, refresh ? { refresh } : {})
@@ -12,8 +9,7 @@ export async function run(client, app) {
   const status = application.status || {}
   const syncStatus = status.sync?.status || 'Unknown'
   const healthStatus = status.health?.status || 'Unknown'
-  const revision =
-    status.sync?.revision || (status.sync?.revisions || []).join(',') || ''
+  const revision = status.sync?.revision || (status.sync?.revisions || []).join(',') || ''
   const images = status.summary?.images || []
   const history = status.history || []
 

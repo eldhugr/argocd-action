@@ -1,6 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from '@jest/globals'
-import { deepDiff, diffResource, diffManagedResources, isSecretField, renderUnifiedDiff, imageChanges } from '../src/diff.js'
+import {
+  deepDiff,
+  diffResource,
+  diffManagedResources,
+  isSecretField,
+  renderUnifiedDiff,
+  imageChanges
+} from '../src/diff.js'
 
 describe('deepDiff', () => {
   it('produces no diff for identical objects regardless of key order', () => {
@@ -52,12 +59,7 @@ describe('diffResource', () => {
 
   it('reports no change when states are equal', () => {
     const state = JSON.stringify({ spec: { replicas: 2 } })
-    const res = diffResource({
-      kind: 'Deployment',
-      name: 'x',
-      normalizedLiveState: state,
-      predictedLiveState: state
-    })
+    const res = diffResource({ kind: 'Deployment', name: 'x', normalizedLiveState: state, predictedLiveState: state })
     expect(res.changed).toBe(false)
     expect(res.status).toBe('same')
   })
@@ -108,14 +110,7 @@ describe('diffManagedResources', () => {
 
   it('reports no diff when every resource matches', () => {
     const same = JSON.stringify({ a: 1 })
-    const out = diffManagedResources([
-      {
-        kind: 'A',
-        name: '1',
-        normalizedLiveState: same,
-        predictedLiveState: same
-      }
-    ])
+    const out = diffManagedResources([{ kind: 'A', name: '1', normalizedLiveState: same, predictedLiveState: same }])
     expect(out.hasDiff).toBe(false)
   })
 })
@@ -162,8 +157,18 @@ describe('renderUnifiedDiff', () => {
   })
 
   it('summarises added and pruned resources on a single line', () => {
-    const added = diffResource({ kind: 'ConfigMap', name: 'new', normalizedLiveState: '', predictedLiveState: JSON.stringify({ data: { k: 'v' } }) })
-    const pruned = diffResource({ kind: 'ConfigMap', name: 'old', normalizedLiveState: JSON.stringify({ data: { k: 'v' } }), predictedLiveState: '' })
+    const added = diffResource({
+      kind: 'ConfigMap',
+      name: 'new',
+      normalizedLiveState: '',
+      predictedLiveState: JSON.stringify({ data: { k: 'v' } })
+    })
+    const pruned = diffResource({
+      kind: 'ConfigMap',
+      name: 'old',
+      normalizedLiveState: JSON.stringify({ data: { k: 'v' } }),
+      predictedLiveState: ''
+    })
     expect(renderUnifiedDiff([added])).toContain('@@ ConfigMap/new (added) @@')
     expect(renderUnifiedDiff([added])).toContain('+ (resource created)')
     expect(renderUnifiedDiff([pruned])).toContain('@@ ConfigMap/old (pruned) @@')
@@ -272,9 +277,15 @@ describe('isSecretField (credentials that are introduced, not changed)', () => {
   it('masks the value of an env var that is added rather than changed', () => {
     const paths = deepDiff(
       { spec: { containers: [{ name: 'api', env: [{ name: 'LOG', value: 'info' }] }] } },
-      { spec: { containers: [{ name: 'api', env: [{ name: 'LOG', value: 'info' }, { name: 'API_TOKEN', value: 's3cr3t' }] }] } }
+      {
+        spec: {
+          containers: [{ name: 'api', env: [{ name: 'LOG', value: 'info' }, { name: 'API_TOKEN', value: 's3cr3t' }] }]
+        }
+      }
     )
-    const out = renderUnifiedDiff([{ kind: 'Deployment', name: 'api', namespace: 'ns', changed: true, status: 'modified', paths }])
+    const out = renderUnifiedDiff([
+      { kind: 'Deployment', name: 'api', namespace: 'ns', changed: true, status: 'modified', paths }
+    ])
     expect(out).not.toMatch(/s3cr3t/)
     expect(out).toMatch(/\*\*\*/)
     expect(out).toMatch(/API_TOKEN/) // which variable appeared is the reviewable half
@@ -285,7 +296,9 @@ describe('isSecretField (credentials that are introduced, not changed)', () => {
       { spec: {} },
       { spec: { env: [{ name: 'LOG', value: 'info' }, { name: 'DB_PASSWORD', value: 'hunter2' }] } }
     )
-    const out = renderUnifiedDiff([{ kind: 'Deployment', name: 'api', namespace: 'ns', changed: true, status: 'modified', paths }])
+    const out = renderUnifiedDiff([
+      { kind: 'Deployment', name: 'api', namespace: 'ns', changed: true, status: 'modified', paths }
+    ])
     expect(out).not.toMatch(/hunter2/)
     expect(out).toMatch(/DB_PASSWORD/)
     expect(out).toMatch(/info/) // the harmless one is still shown
@@ -301,7 +314,9 @@ describe('isSecretField (fields that must stay readable)', () => {
       { spec: { containers: [{ name: 'auth', image: 'auth:1' }] } },
       { spec: { containers: [{ name: 'auth', image: 'auth:2' }] } }
     )
-    const out = renderUnifiedDiff([{ kind: 'Deployment', name: 'auth', namespace: 'ns', changed: true, status: 'modified', paths }])
+    const out = renderUnifiedDiff([
+      { kind: 'Deployment', name: 'auth', namespace: 'ns', changed: true, status: 'modified', paths }
+    ])
     expect(out).toMatch(/auth:1/)
     expect(out).toMatch(/auth:2/)
     expect(out).not.toMatch(/\*\*\*/)

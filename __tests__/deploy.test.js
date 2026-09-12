@@ -3,9 +3,7 @@ import * as core from '../__fixtures__/core.js'
 
 jest.unstable_mockModule('@actions/core', () => core)
 
-const { resolveAppNames, parseRestartKinds, settledWithConcurrency } = await import(
-  '../src/commands/deploy.js'
-)
+const { resolveAppNames, parseRestartKinds, settledWithConcurrency } = await import('../src/commands/deploy.js')
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -13,9 +11,7 @@ beforeEach(() => {
 
 describe('resolveAppNames', () => {
   it('returns the single app when no list is given', () => {
-    expect(resolveAppNames('app.stage.comments', '')).toEqual([
-      'app.stage.comments'
-    ])
+    expect(resolveAppNames('app.stage.comments', '')).toEqual(['app.stage.comments'])
   })
 
   it('parses a JSON array of names', () => {
@@ -27,18 +23,11 @@ describe('resolveAppNames', () => {
   })
 
   it('parses a comma-separated list', () => {
-    expect(resolveAppNames('', 'app.a, app.b ,app.c')).toEqual([
-      'app.a',
-      'app.b',
-      'app.c'
-    ])
+    expect(resolveAppNames('', 'app.a, app.b ,app.c')).toEqual(['app.a', 'app.b', 'app.c'])
   })
 
   it('prefers applications over app when both are set', () => {
-    expect(resolveAppNames('app.single', 'app.a\napp.b')).toEqual([
-      'app.a',
-      'app.b'
-    ])
+    expect(resolveAppNames('app.single', 'app.a\napp.b')).toEqual(['app.a', 'app.b'])
   })
 
   it('throws when neither app nor applications is provided', () => {
@@ -46,9 +35,7 @@ describe('resolveAppNames', () => {
   })
 
   it('throws on a JSON array containing non-strings', () => {
-    expect(() => resolveAppNames('', '[{"app":"x"}]')).toThrow(
-      /array of strings/
-    )
+    expect(() => resolveAppNames('', '[{"app":"x"}]')).toThrow(/array of strings/)
   })
 
   // A repeated name used to deploy the same application twice concurrently, and
@@ -127,9 +114,6 @@ describe('settledWithConcurrency', () => {
 
   it('runs everything when the limit covers the whole batch', async () => {
     const out = await settledWithConcurrency([1, 2], 8, async (n) => n)
-    expect(out).toEqual([
-      { status: 'fulfilled', value: 1 },
-      { status: 'fulfilled', value: 2 }
-    ])
+    expect(out).toEqual([{ status: 'fulfilled', value: 1 }, { status: 'fulfilled', value: 2 }])
   })
 })

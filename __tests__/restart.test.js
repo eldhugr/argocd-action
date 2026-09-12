@@ -50,6 +50,12 @@ describe('restartResources', () => {
     const client = clientFor({ status: { resources: [{ kind: 'Pod', namespace: 'ns', name: 'solo' }] } })
     const restarted = await restartResources(client, 'app', { kinds: ['Pod'], log: () => {} })
     expect(restarted).toEqual([{ group: '', version: 'v1', kind: 'Pod', namespace: 'ns', name: 'solo' }])
-    expect(client.actions[0]).toMatchObject({ group: '', version: 'v1', kind: 'Pod', namespace: 'ns', resourceName: 'solo' })
+    expect(client.actions[0]).toMatchObject({
+      group: '',
+      version: 'v1',
+      kind: 'Pod',
+      namespace: 'ns',
+      resourceName: 'solo'
+    })
   })
 })

@@ -2,9 +2,8 @@ import * as core from '@actions/core'
 import { sleep } from './util.js'
 
 /**
- * Disable TLS certificate verification process-wide. Used for the `insecure`
- * option; relies on the action running in its own short-lived process. Avoids a
- * dependency on undici just to pass a custom dispatcher to `fetch`.
+ * Disable TLS certificate verification process-wide, for the `insecure` option. Relies on the action running in its
+ * own short-lived process; avoids depending on undici just to pass a custom dispatcher to `fetch`.
  */
 function disableTlsVerification() {
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
@@ -19,26 +18,21 @@ const DEFAULT_RETRY_BASE_MS = 500
 const RETRY_CAP_MS = 5000
 
 /**
- * Statuses that mean the request never reached the ArgoCD backend, so they are
- * safe to retry for any method: 429 is refused up front by the proxy, and 503 is
- * a proxy with no healthy upstream to hand the request to at all.
+ * Statuses that mean the request never reached the ArgoCD backend, so they are safe to retry for any method: 429 is
+ * refused up front by the proxy, and 503 is a proxy with no healthy upstream to hand the request to at all.
  */
 const ALWAYS_RETRY_STATUS = new Set([429, 503])
 
 /**
- * Ambiguous statuses: the backend may well have received the request and acted
- * on it, so they are retried only for requests marked idempotent - by method,
- * or explicitly by a caller whose POST has nothing to duplicate. A 504 in particular
- * means the upstream *did* take the request and was merely slow to answer -
- * retrying `POST /sync` on one can trigger a second sync operation. A 500 is
- * the same bet from the other direction: the handler ran and then failed.
+ * Ambiguous statuses: the backend may well have received the request and acted on it, so they are retried only for
+ * requests marked idempotent - by method, or explicitly by a caller whose POST has nothing to duplicate. A 504 means
+ * the upstream *did* take the request and was merely slow to answer; a 500 is the same bet from the other direction,
+ * the handler ran and then failed.
  *
- * 502 belongs here rather than with 503, which reads alike but is not: an
- * ingress returns 502 when it *had* an upstream, forwarded the request and the
- * connection then failed - typically an upstream reset or an early close after
- * the handler already ran. Re-sending `POST /sync` on one is how a deploy that
- * is genuinely under way fails the job with ArgoCD's "another operation is
- * already in progress" on the second attempt. The two authentication POSTs pass
+ * 502 belongs here rather than with 503, which reads alike but is not: an ingress returns 502 when it *had* an
+ * upstream, forwarded the request and the connection then failed - typically a reset or an early close after the
+ * handler already ran. Re-sending `POST /sync` on one is how a deploy that is genuinely under way fails the job with
+ * ArgoCD's "another operation is already in progress" on the second attempt. The two authentication POSTs pass
  * `idempotent: true` explicitly, so they keep retrying on a 502 as before.
  */
 const IDEMPOTENT_RETRY_STATUS = new Set([500, 502, 504])
@@ -49,12 +43,10 @@ function isIdempotent(method) {
 }
 
 /**
- * Error thrown for a non-ok ArgoCD API response. Carries the HTTP `status` so
- * callers can classify a failure without parsing the message string - notably
- * the deploy command, which maps 404 -> the application does not exist and
- * 403 -> ArgoCD's "permission denied". Note that since ArgoCD v2.7 a GET for a
- * non-existent application returns 403 (intentional masking to avoid leaking
- * which apps exist), so a 403 means "missing or no access", not a clean 404.
+ * Error thrown for a non-ok ArgoCD API response. Carries the HTTP `status` so callers can classify a failure without
+ * parsing the message - notably deploy, which maps 404 -> no such application and 403 -> permission denied. Since
+ * ArgoCD v2.7 a GET for a non-existent application returns 403 (deliberate masking, so which apps exist does not
+ * leak), so a 403 means "missing or no access" rather than a clean 404.
  */
 export class ArgoApiError extends Error {
   constructor(message, { status, method, path } = {}) {
@@ -78,9 +70,8 @@ function backoffDelay(attempt, base) {
 }
 
 /**
- * Honour a `Retry-After` header, capped so it can't stall the job. Accepts both
- * forms HTTP allows: a delta in seconds (`120`) or an HTTP-date
- * (`Wed, 21 Oct 2015 07:28:00 GMT`).
+ * Honour a `Retry-After` header, capped so it can't stall the job. Accepts both forms HTTP allows: a delta in seconds
+ * (`120`) or an HTTP-date (`Wed, 21 Oct 2015 07:28:00 GMT`).
  */
 export function retryAfterMs(res) {
   const header = res.headers?.get?.('retry-after')
@@ -109,9 +100,8 @@ async function fetchWithTimeout(url, init, timeoutMs) {
 }
 
 /**
- * fetch() wrapper adding a per-request timeout and a bounded, backed-off retry on
- * transient failures: gateway 5xx/429 for any method, plus timeouts and network
- * errors for idempotent methods. Returns the final Response (the caller formats
+ * fetch() with a per-request timeout and a bounded, backed-off retry on transient failures: gateway 5xx/429 per the
+ * sets above, plus timeouts and network errors for idempotent methods. Returns the final Response (the caller formats
  * non-ok bodies into errors); throws only on a transport error it won't retry.
  */
 async function fetchWithRetry(url, init, opts = {}) {
@@ -120,13 +110,13 @@ async function fetchWithRetry(url, init, opts = {}) {
     timeoutMs = DEFAULT_TIMEOUT_MS,
     maxRetries = DEFAULT_MAX_RETRIES,
     retryBaseMs = DEFAULT_RETRY_BASE_MS,
-    // Whether re-sending is safe. Defaults to what the method implies, which a
-    // caller can override for a POST that has no side effect to duplicate.
+    // Whether re-sending is safe. Defaults to what the method implies, which a caller can override for a POST that
+    // has no side effect to duplicate.
     idempotent = isIdempotent(method),
     label
   } = opts
   const what = label || `${method} ${url}`
-  for (let attempt = 0; ; attempt++) {
+  for (let attempt = 0;; attempt++) {
     let res
     try {
       res = await fetchWithTimeout(url, init, timeoutMs)
@@ -153,9 +143,8 @@ async function fetchWithRetry(url, init, opts = {}) {
 }
 
 /**
- * Thin client over the ArgoCD REST gateway (the same HTTP API the argocd CLI
- * talks to via grpc-web). All calls hit `${baseUrl}/api/v1/...` and authenticate
- * with a Bearer token.
+ * Thin client over the ArgoCD REST gateway (the same HTTP API the argocd CLI talks to via grpc-web). All calls hit
+ * `${baseUrl}/api/v1/...` and authenticate with a Bearer token.
  */
 export class ArgoClient {
   constructor({
@@ -177,9 +166,8 @@ export class ArgoClient {
   }
 
   /**
-   * Exchange a GitHub Actions OIDC ID token for an ArgoCD access token via the
-   * Dex token-exchange endpoint, and return a client using it. Mirrors the
-   * `curl .../api/dex/token` flow from the ArgoCD GitHub Actions docs, done
+   * Exchange a GitHub Actions OIDC ID token for an ArgoCD access token via the Dex token-exchange endpoint, and
+   * return a client using it. Mirrors the `curl .../api/dex/token` flow from the ArgoCD GitHub Actions docs, done
    * natively so no `curl`/`jq`/`argocd` CLI is required.
    */
   static async loginOidc({
@@ -192,11 +180,9 @@ export class ArgoClient {
   }) {
     if (insecure) disableTlsVerification()
     if (!idToken) throw new Error('OIDC login requires a GitHub ID token.')
-    // Registered here, before the request that carries it as `subject_token`:
-    // GitHub has no way to know a token it minted through getIDToken is a
-    // credential, and a failed exchange throws with the Dex response body in
-    // the message. Masking it only on the success path left it unredacted for
-    // exactly the run that prints an error.
+    // Registered before the request that carries it as `subject_token`: GitHub cannot know a token it minted through
+    // getIDToken is a credential, and a failed exchange throws with the Dex response body in the message. Masking it
+    // only on the success path left it unredacted for exactly the run that prints an error.
     core.setSecret(idToken)
 
     const params = new URLSearchParams({
@@ -220,9 +206,8 @@ export class ArgoClient {
         },
         body: params.toString()
       },
-      // Safe to retry despite being a POST: a token exchange creates no
-      // server-side state worth duplicating, unlike POST /sync. It is also the
-      // first request of every run, so it is the one that meets a cold ingress.
+      // Safe to retry despite being a POST: a token exchange creates no server-side state worth duplicating, unlike
+      // POST /sync. It is also the first request of every run, so it is the one that meets a cold ingress.
       { method: 'POST', idempotent: true, label: 'POST /api/dex/token' }
     )
     if (!res.ok) {
@@ -233,9 +218,8 @@ export class ArgoClient {
     if (!data.access_token) {
       throw new Error('OIDC token exchange succeeded but no access_token was returned.')
     }
-    // Minted here, so GitHub has no way to know it is a credential: register it
-    // before it can reach a log line or an error message. (The subject ID token
-    // is one too, and was registered above, ahead of the request.)
+    // Minted here, so GitHub cannot know it is a credential: register it before it can reach a log line or an error
+    // message. (The subject ID token is one too, and was registered above, ahead of the request.)
     core.setSecret(data.access_token)
     return new ArgoClient({ baseUrl, token: data.access_token, insecure, appNamespace })
   }
@@ -250,8 +234,8 @@ export class ArgoClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password })
       },
-      // Retryable for the same reason as the token exchange above: issuing a
-      // second session leaves nothing behind that the first did not.
+      // Retryable for the same reason as the token exchange above: issuing a second session leaves nothing behind
+      // that the first did not.
       { method: 'POST', idempotent: true, label: 'POST /api/v1/session' }
     )
     if (!res.ok) {
@@ -269,8 +253,8 @@ export class ArgoClient {
 
   async request(method, path, { query = {}, body } = {}) {
     const url = new URL(`${this.baseUrl}/api/v1${path}`)
-    // Inject appNamespace by default unless the caller already supplied it.
-    // Build a local copy so the caller's `query` object is never mutated.
+    // Inject appNamespace by default unless the caller supplied it. Built as a local copy so the caller's `query`
+    // object is never mutated.
     const params = { ...query }
     if (this.appNamespace && !('appNamespace' in params)) {
       params.appNamespace = this.appNamespace
@@ -336,10 +320,9 @@ export class ArgoClient {
   }
 
   /**
-   * Fetch the live resource tree of an application: every managed resource plus
-   * its descendants (ReplicaSets, Pods, ...) with per-node health. Mirrors
-   * `argocd app resources`/the UI tree, and is what the deploy/wait pod
-   * fail-fast reads to spot Pods stuck in ImagePullBackOff/CrashLoopBackOff etc.
+   * The live resource tree: every managed resource plus its descendants (ReplicaSets, Pods, ...) with per-node
+   * health. Mirrors `argocd app resources` / the UI tree, and is what the deploy/wait pod fail-fast reads to spot
+   * Pods stuck in ImagePullBackOff, CrashLoopBackOff and friends.
    */
   getResourceTree(name) {
     return this.request('GET', `/applications/${encodeURIComponent(name)}/resource-tree`)
@@ -365,10 +348,7 @@ export class ArgoClient {
     return this.request('DELETE', `/applications/${encodeURIComponent(name)}/operation`)
   }
 
-  /**
-   * Run a named resource action (e.g. "restart") on a single managed resource.
-   * Mirrors `argocd app actions run`.
-   */
+  /** Run a named resource action (e.g. "restart") on one managed resource. Mirrors `argocd app actions run`. */
   runResourceAction(name, { group = '', version = 'v1', kind, namespace = '', resourceName, action }) {
     const body = { name, group, version, kind, namespace, resourceName, action }
     if (this.appNamespace) body.appNamespace = this.appNamespace

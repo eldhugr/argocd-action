@@ -2,15 +2,17 @@ import * as core from '@actions/core'
 import { resourceId } from '../util.js'
 
 /**
- * Run the "restart" resource action on every managed resource whose kind is in
- * `kinds` (e.g. Deployment, StatefulSet, DaemonSet). Mirrors
- * `argocd app actions run <app> restart --kind`.
+ * Run the "restart" resource action on every managed resource whose kind is in `kinds` (Deployment, StatefulSet,
+ * DaemonSet). Mirrors `argocd app actions run <app> restart --kind`.
  *
- * @returns {Promise<Array<{group: string, version: string, kind: string, namespace: string, name: string}>>}
- *   the resources restarted (empty when none matched), so the caller can scope
- *   its wait to exactly those workloads.
+ * @returns {Promise<Array<{group: string, version: string, kind: string, namespace: string, name: string}>>} the
+ *   resources restarted (empty when none matched), so the caller can scope its wait to exactly those workloads.
  */
-export async function restartResources(client, app, { kinds = ['Deployment'], action = 'restart', log = core.info } = {}) {
+export async function restartResources(
+  client,
+  app,
+  { kinds = ['Deployment'], action = 'restart', log = core.info } = {}
+) {
   const application = await client.getApp(app)
   const resources = (application.status?.resources || []).filter((r) => kinds.includes(r.kind))
 

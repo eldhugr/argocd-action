@@ -1,7 +1,6 @@
 /**
- * Credentials must be registered with the runner *before* the first thing that
- * can transmit or print them, not after it succeeds. Both cases below used to
- * mask only on the success path, so the run that printed a value was exactly
+ * Credentials must be registered with the runner *before* the first thing that can transmit or print them, not after
+ * it succeeds. Both cases below used to mask only on the success path, so the run that printed a value was exactly
  * the run that had not armed GitHub's redaction yet.
  */
 import { jest, describe, it, expect, afterAll, beforeEach } from '@jest/globals'
@@ -51,9 +50,7 @@ describe('ArgoClient.loginOidc', () => {
       return errorResponse(500, 'upstream exploded')
     })
 
-    await expect(
-      ArgoClient.loginOidc({ baseUrl: 'https://argocd.example.com', idToken: ID_TOKEN })
-    ).rejects.toThrow()
+    await expect(ArgoClient.loginOidc({ baseUrl: 'https://argocd.example.com', idToken: ID_TOKEN })).rejects.toThrow()
 
     expect(registeredAtRequest).toContain(ID_TOKEN)
   })
@@ -61,8 +58,8 @@ describe('ArgoClient.loginOidc', () => {
 
 describe('setParameters', () => {
   /**
-   * A client that persists the written spec, so the read-back in setParameters
-   * sees it and the lost-update retry converges the way a real server makes it.
+   * A client that persists the written spec, so the read-back in setParameters sees it and the lost-update retry
+   * converges the way a real server makes it.
    */
   const specClient = (onUpdate) => {
     let stored = { source: { repoURL: 'x' } }
@@ -79,7 +76,9 @@ describe('setParameters', () => {
   it('registers a secret parameter value even when the spec write is rejected', async () => {
     const client = specClient(async () => {
       // ArgoCD messages routinely echo the rendered helm invocation back.
-      throw new Error('ArgoCD API PUT /applications/x/spec failed (400): helm template failed: --set db.password=hunter2')
+      throw new Error(
+        'ArgoCD API PUT /applications/x/spec failed (400): helm template failed: --set db.password=hunter2'
+      )
     })
 
     await expect(

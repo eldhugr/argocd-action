@@ -1,32 +1,21 @@
 /** Resolve after `ms` milliseconds. Shared by the polling loops. */
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-/**
- * Render a managed/status resource as `Kind/namespace/name` (namespace omitted
- * for cluster-scoped resources). Shared by the diff and restart log output.
- */
+/** Render a resource as `Kind/namespace/name`; namespace omitted for cluster-scoped ones. */
 export function resourceId(r) {
   return `${r.kind}/${r.namespace ? `${r.namespace}/` : ''}${r.name}`
 }
 
-/**
- * Split a newline/comma-separated input into a trimmed, non-empty list,
- * dropping `#` comment lines. Used for sync-options and similar list inputs.
- */
+/** Split a newline/comma-separated input into a trimmed, non-empty list, dropping `#` comment lines. */
 export function parseList(raw) {
   if (!raw) return []
-  return String(raw)
-    .split(/[\n,]/)
-    .map((s) => s.trim())
-    .filter((s) => s && !s.startsWith('#'))
+  return String(raw).split(/[\n,]/).map((s) => s.trim()).filter((s) => s && !s.startsWith('#'))
 }
 
 /**
- * Parse the `resources` input into ArgoCD SyncOperationResource entries that
- * scope a sync (and the wait that follows it) to specific resources. Each
- * newline/comma item is `[group:]kind:name` (mirrors `argocd app sync
- * --resource`); the group is blank for core resources, given as either
- * `:Service:web` or just `Service:web`.
+ * Parse the `resources` input into ArgoCD SyncOperationResource entries that scope a sync (and the wait after it).
+ * Each item is `[group:]kind:name`, mirroring `argocd app sync --resource`; a core resource's blank group is written
+ * either `:Service:web` or just `Service:web`.
  */
 export function parseResources(raw) {
   return parseList(raw).map((item) => {
@@ -38,19 +27,18 @@ export function parseResources(raw) {
           ? { group: parts[0], kind: parts[1], name: parts[2] }
           : null
     if (!spec || !spec.kind || !spec.name) {
-      throw new Error(`Invalid resource "${item}" - expected [group:]kind:name (e.g. apps:Deployment:web or :Service:web)`)
+      throw new Error(
+        `Invalid resource "${item}" - expected [group:]kind:name (e.g. apps:Deployment:web or :Service:web)`
+      )
     }
     return spec
   })
 }
 
 /**
- * Does a resource (a `status.resources` entry or a resource-tree node, i.e.
- * anything with group/kind/namespace/name) match one of the `resources` a wait
- * is scoped to? Mirrors ArgoCD's own selective-sync matching
- * (`SyncOperationResource.HasIdentity`): group, kind and name must match
- * exactly (a blank group is the core API group), the namespace only when the
- * scope entry names one.
+ * Does a resource (a `status.resources` entry or a resource-tree node) match one of the `resources` a wait is scoped
+ * to? Mirrors ArgoCD's `SyncOperationResource.HasIdentity`: group, kind and name must match exactly (a blank group is
+ * the core API group), the namespace only when the scope entry names one.
  */
 export function matchesResource(resource, resources) {
   if (!resource) return false
@@ -63,16 +51,10 @@ export function matchesResource(resource, resources) {
   )
 }
 
-/**
- * ArgoCD's health-status ordering, best to worst. Used to aggregate the health
- * of several resources the way the app-level health does: the worst one wins.
- */
+/** ArgoCD's health ordering, best to worst. Aggregating several resources works as the app roll-up does: worst wins. */
 export const HEALTH_ORDER = ['Healthy', 'Suspended', 'Progressing', 'Missing', 'Degraded', 'Unknown']
 
-/**
- * The worst of several health statuses per HEALTH_ORDER; an unrecognised token
- * ranks as `Unknown`. An empty list is `Healthy` - nothing is unhealthy.
- */
+/** The worst of several health statuses; an unrecognised token ranks `Unknown`. Empty is `Healthy` - nothing is ill. */
 export function worstHealth(statuses) {
   let worst = -1
   for (const s of statuses) {
@@ -83,17 +65,13 @@ export function worstHealth(statuses) {
 }
 
 /**
- * Heuristic: does this parameter name look like it holds a secret? Matches common
- * substrings (password, token, secret, credential, ...) and any name ending in
- * "key" (`tls.key`, `apiKey`, ...). Separators and case are ignored, so `api-key`,
- * `api_key` and `apiKey` all match. Errs toward masking; used to redact values in
- * step summaries and logs.
+ * Heuristic: does this parameter name look like it holds a secret? Matches common substrings (password, token,
+ * secret, ...) and any name ending in "key" (`tls.key`, `apiKey`). Separators and case are ignored. Errs toward
+ * masking; used to redact values in step summaries and logs.
  *
- * The ambiguous token "auth" is judged on the leaf segment only: a Helm parameter
- * path like `auth-web.release.commitSHA` carries the app/chart name (`auth-web`,
- * `oauth-proxy`, ...) in its ancestor segments, and matching "auth" there would
- * mask the commit SHA / ref everywhere in the job. As a leaf it still catches
- * `basicAuth`, `oauth`, etc.
+ * The ambiguous token "auth" is judged on the leaf segment only: a path like `auth-web.release.commitSHA` carries the
+ * app/chart name in its ancestor segments, and matching "auth" there would mask the commit SHA everywhere in the job.
+ * As a leaf it still catches `basicAuth`, `oauth`.
  */
 export function isSecretName(name) {
   const n = String(name || '').toLowerCase().replace(/[-_.]/g, '')
