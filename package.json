@@ -38,11 +38,11 @@
     "@actions/core": "^3.0.0"
   },
   "devDependencies": {
-    "@jest/globals": "^30.5.1",
-    "@rollup/plugin-commonjs": "^29.0.0",
-    "@rollup/plugin-node-resolve": "^16.0.3",
-    "jest": "^30.5.1",
-    "rollup": "^4.57.1"
+    "@jest/globals": "^30.5.2",
+    "@rollup/plugin-commonjs": "^29.1.2",
+    "@rollup/plugin-node-resolve": "^16.1.0",
+    "jest": "^30.5.2",
+    "rollup": "^5.2.1"
   },
   "overrides": {
     "test-exclude": "^8.0.0"
