@@ -333,7 +333,8 @@ export async function waitForApp(client, app, {
   log = core.info,
   onPoll
 } = {}) {
-  const deadline = Date.now() + timeoutSeconds * 1000
+  const startedAt = Date.now()
+  const deadline = startedAt + timeoutSeconds * 1000
   if (resources.length > 0) {
     log(`Waiting on ${resources.length} selected resource(s) only: ${resources.map(resourceId).join(', ')}`)
   }
@@ -353,6 +354,9 @@ export async function waitForApp(client, app, {
   let lastPodCheck = Date.now()
 
   for (;;) {
+    // Taken before the request, and for the first poll shared with the deadline: a `Degraded` clock started after the
+    // response would lag the deadline by the request's latency, so a grace equal to the timeout could never fire.
+    const polledAt = firstPoll ? startedAt : Date.now()
     const application = await client.getApp(app, firstPoll && refresh && refresh !== 'false' ? { refresh } : {})
     firstPoll = false
 
@@ -426,7 +430,7 @@ export async function waitForApp(client, app, {
     } else if (degradedSince === null) {
       // The first poll of a streak has no elapsed time yet, so it can never abort - which is what makes the grace a
       // genuine "twice seen" debounce even at 0.
-      degradedSince = Date.now()
+      degradedSince = polledAt
       log(`Degraded; allowing ${graceSeconds}s for it to recover before failing the rollout.`)
     } else if (degradedFor >= degradedGraceMs) {
       const detail = problems({ ignoreDegradedKinds }).join('; ') || ev.opPhase

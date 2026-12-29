@@ -1108,6 +1108,31 @@ describe('readRolloutFailureOptions', () => {
     )
     await expect(promise).rejects.toThrow(/Rollout Degraded for app/)
   })
+
+  it('still aborts when the grace equals the timeout and the first poll is slow', async () => {
+    // The grace used to start after the first response, so its latency alone let the timeout win.
+    const degraded = {
+      status: {
+        operationState: { phase: 'Succeeded' },
+        sync: { status: 'Synced' },
+        health: { status: 'Degraded' }
+      }
+    }
+    let polls = 0
+    const getApp = async () => {
+      polls += 1
+      if (polls === 1) await new Promise((resolve) => setTimeout(resolve, 20))
+      return degraded
+    }
+
+    const promise = waitForApp(
+      { getApp, getResourceTree: async () => ({ nodes: [] }) },
+      'app',
+      opts({ forHealth: true, timeoutSeconds: 0.06, degradedGraceMs: 60, intervalMs: 5 })
+    )
+
+    await expect(promise).rejects.toThrow(/Rollout Degraded for app/)
+  })
 })
 
 /**
